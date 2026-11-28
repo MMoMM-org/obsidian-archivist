@@ -558,11 +558,41 @@ describe('FileVersionsView version-row click', () => {
     for (let i = 0; i < 5; i++) await Promise.resolve();
 
     expect(fetchContent).toHaveBeenLastCalledWith('m2', 'notes/a.md');
-    // Re-query after the click — _renderVersionsList rebuilds the row list,
-    // so the originally captured `rows[]` references are stale MockEls.
-    const refreshedRows = findAllByClass(snapsList, 'archivist-fv-snapshot-row');
-    expect(refreshedRows[1]?.attrs['aria-selected']).toBe('true');
-    expect(refreshedRows[0]?.attrs['aria-selected']).toBe('false');
+    expect(rows[1].attrs['aria-selected']).toBe('true');
+    expect(rows[0].attrs['aria-selected']).toBe('false');
+  });
+
+  it('updates the selection in place instead of rebuilding the rows (#137)', async () => {
+    const snaps = [makeSnapshot('m1', '2026-04-25T10:00:00Z'), makeSnapshot('m2', '2026-04-24T10:00:00Z')];
+    const deps = makeDeps({
+      manifestCache: historyCache({
+        listSnapshotsNewestFirst: vi.fn().mockResolvedValue(snaps),
+        loadManifest: vi.fn((id: string) => Promise.resolve(makeManifest(id, '2026-04-25T10:00:00Z'))),
+      }),
+      restoreService: {
+        fetchContent: vi.fn().mockResolvedValue(new Uint8Array()),
+        listVersionsForPath: vi.fn().mockReturnValue([
+          makeVersion('m1', '2026-04-25T10:00:00Z'),
+          makeVersion('m2', '2026-04-24T10:00:00Z'),
+        ]),
+      },
+    });
+    const view = new FileVersionsView(new WorkspaceLeaf(), deps);
+    await view.onOpen();
+    await view.setState({ path: 'notes/a.md' }, undefined);
+    const internal = view as unknown as { contentEl: MockEl };
+    const snapsList = findByClass(internal.contentEl, 'archivist-fv-snapshots-list')!;
+    const rows = findAllByClass(snapsList, 'archivist-fv-snapshot-row');
+
+    rows[1].dispatchEvent({ type: 'click', key: '', preventDefault: () => {} });
+    rows[1].dispatchEvent({ type: 'keydown', key: 'ArrowUp', preventDefault: () => {} });
+
+    // Same row elements, still attached — ArrowUp focused one of them.
+    const after = findAllByClass(snapsList, 'archivist-fv-snapshot-row');
+    expect(after).toHaveLength(rows.length);
+    after.forEach((row, i) => expect(row).toBe(rows[i]));
+    expect(rows[0]._focusCalled).toBe(true);
+    expect(rows.map((r) => r.attrs['aria-selected'])).toEqual(['true', 'false']);
   });
 });
 
