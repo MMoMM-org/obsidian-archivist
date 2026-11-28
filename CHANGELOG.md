@@ -1,3 +1,9 @@
+## [0.14.5](https://github.com/MMoMM-org/obsidian-archivist/compare/0.14.4...0.14.5) (2026-11-28)
+
+### Performance Improvements
+
+* **ui:** update row selection in place instead of re-rendering lists ([#137](https://github.com/MMoMM-org/obsidian-archivist/issues/137)) ([#158](https://github.com/MMoMM-org/obsidian-archivist/issues/158)) ([ab4d5ee](https://github.com/MMoMM-org/obsidian-archivist/commit/ab4d5ee728642d2332cb47e0c2890c7e7a5c0340))
+
 ## [0.14.4](https://github.com/MMoMM-org/obsidian-archivist/compare/0.14.3...0.14.4) (2026-11-28)
 
 ### Bug Fixes
