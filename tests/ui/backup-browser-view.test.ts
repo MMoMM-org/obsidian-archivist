@@ -2380,3 +2380,63 @@ describe('BackupBrowserView loading feedback and error state (#140)', () => {
     expect(collectText(preview)).not.toContain(S.BROWSER_LOADING_PREVIEW);
   });
 });
+
+describe('BackupBrowserView in-place selection (#137)', () => {
+  function expectSameRows(after: MockEl[], before: MockEl[]): void {
+    expect(after).toHaveLength(before.length);
+    after.forEach((row, i) => expect(row).toBe(before[i]));
+  }
+
+  async function openWithState(): Promise<BackupBrowserView> {
+    const snaps = [
+      makeSnapshot({ id: 'snap-2', created_at: '2026-04-24T10:00:00Z' }),
+      makeSnapshot({ id: 'snap-1', created_at: '2026-04-24T09:00:00Z' }),
+    ];
+    const deps = makeDeps({
+      manifestCache: { listSnapshotsNewestFirst: vi.fn().mockResolvedValue(snaps) },
+      restoreService: {
+        materializeVaultStateAt: vi.fn().mockResolvedValue(makeVaultState(['notes/a.md', 'notes/b.md'])),
+        fetchContent: vi.fn().mockResolvedValue(new Uint8Array()),
+      },
+      now: () => new Date('2026-04-24T12:00:00Z'),
+    });
+    const view = new BackupBrowserView(makeLeaf(), deps);
+    await view.onOpen();
+    return view;
+  }
+
+  it('selecting a snapshot keeps the snapshot rows and moves aria-selected', async () => {
+    const view = await openWithState();
+    const list = findByClass(view.contentEl, 'archivist-snapshots-list')!;
+    const rows = findAllByClass(list, 'archivist-snapshot-row');
+
+    rows[0].dispatchEvent({ type: 'keydown', key: 'ArrowDown', preventDefault: () => {} });
+    await Promise.resolve();
+
+    expectSameRows(findAllByClass(list, 'archivist-snapshot-row'), rows);
+    expect(rows[1]._focusCalled).toBe(true);
+    expect(rows.map((r) => r.attrs['aria-selected'])).toEqual(['false', 'true']);
+  });
+
+  it('selecting a file or a folder keeps the file rows and moves aria-selected', async () => {
+    const view = await openWithState();
+    const snapsList = findByClass(view.contentEl, 'archivist-snapshots-list')!;
+    findAllByClass(snapsList, 'archivist-snapshot-row')[0]
+      .dispatchEvent({ type: 'click', key: '', preventDefault: () => {} });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    const filesList = findByClass(view.contentEl, 'archivist-files-list')!;
+    const fileRows = findAllByClass(filesList, 'archivist-file-row');
+    const dirHeader = findByClass(filesList, 'archivist-dir-header')!;
+    expect(fileRows).toHaveLength(2);
+
+    fileRows[1].dispatchEvent({ type: 'click', key: '', preventDefault: () => {} });
+    expectSameRows(findAllByClass(filesList, 'archivist-file-row'), fileRows);
+    expect(fileRows.map((r) => r.attrs['aria-selected'])).toEqual(['false', 'true']);
+
+    dirHeader.dispatchEvent({ type: 'click', key: '', preventDefault: () => {}, stopPropagation: () => {} } as never);
+    expect(findByClass(filesList, 'archivist-dir-header')).toBe(dirHeader);
+    expect(dirHeader.attrs['aria-selected']).toBe('true');
+    expect(fileRows[1].attrs['aria-selected']).toBe('false');
+  });
+});

@@ -12,7 +12,9 @@
 //   - Error isolation: CHAIN_BROKEN from materializeVaultStateAt is caught and
 //     rendered inline; the view does not crash or leave a broken DOM.
 //   - Keyboard nav: column wrappers have tabindex="0"; row items use
-//     tabindex="-1" with aria-selected so AT can track selection.
+//     tabindex="-1" with aria-selected so AT can track selection. A
+//     selection change updates aria-selected in place (RowSelection, #137);
+//     a column is rebuilt only when its content changes.
 
 import { ItemView, prepareFuzzySearch, setIcon, type WorkspaceLeaf, type App } from 'obsidian';
 import type { SnapshotIndexEntry, SnapshotTier } from '../model/SnapshotIndex';
@@ -29,6 +31,7 @@ import { S } from './strings';
 import { formatSnapshotTimestamp } from './format';
 import { pathsUnderDir } from '../util/dirPrefix';
 import { renderLoading, type ScheduleFn } from './loadingState';
+import { RowSelection } from './rowSelection';
 
 /** Ids of the column headings that label the two listboxes. */
 const SNAPSHOTS_LABEL_ID = 'archivist-browser-snapshots-label';
@@ -333,12 +336,13 @@ const EMPTY_STATE_WHEN_PLACEHOLDER = 'when backups are configured';
 function renderSnapshotsColumn(
   container: HTMLElement,
   snapshots: SnapshotIndexEntry[],
-  selectedId: string | null,
+  selection: RowSelection,
   onSelect: (snap: SnapshotIndexEntry) => void,
   now: Date,
   tiers: ReadonlyMap<string, SnapshotTier>,
 ): void {
   container.empty();
+  selection.clearRows();
 
   if (snapshots.length === 0) {
     // Fix 6: render both empty-state title AND body (SPEC).
@@ -359,7 +363,7 @@ function renderSnapshotsColumn(
   for (const [groupLabel, groupSnaps] of groups.entries()) {
     container.createEl('h4', { text: groupLabel, cls: 'archivist-snapshot-group' });
     for (const snap of groupSnaps) {
-      const row = renderSnapshotRow(container, snap, selectedId, onSelect, tiers.get(snap.id));
+      const row = renderSnapshotRow(container, snap, selection, onSelect, tiers.get(snap.id));
       allRows.push(row);
     }
   }
@@ -374,14 +378,14 @@ function renderSnapshotsColumn(
 function renderSnapshotRow(
   container: HTMLElement,
   snap: SnapshotIndexEntry,
-  selectedId: string | null,
+  selection: RowSelection,
   onSelect: (snap: SnapshotIndexEntry) => void,
   tier: SnapshotTier | undefined,
 ): HTMLElement {
   const row = container.createDiv({ cls: 'archivist-snapshot-row' });
   row.setAttribute('tabindex', '-1');
   row.setAttribute('role', 'option');
-  row.setAttribute('aria-selected', snap.id === selectedId ? 'true' : 'false');
+  selection.addRow(snap.id, row);
 
   const dateStr = formatSnapshotTimestamp(new Date(snap.created_at));
   row.createSpan({ text: dateStr, cls: 'archivist-snapshot-date' });
@@ -446,22 +450,26 @@ type NavEntry =
   | { kind: 'file'; path: string }
   | { kind: 'dir'; prefix: string };
 
+/** RowSelection keys for the files column: files and folders share one selection. */
+const fileRowKey = (path: string): string => `file:${path}`;
+const dirRowKey = (prefix: string): string => `dir:${prefix}`;
+
 function renderFilesColumn(
   container: HTMLElement,
   tree: FileTreeNode,
-  selectedPath: string | null,
-  selectedDir: string | null,
+  selection: RowSelection,
   modifiedPaths: ReadonlySet<string>,
   handlers: FilesColumnHandlers,
 ): void {
   container.empty();
+  selection.clearRows();
   // Single ordered list of focusable rows + the entry that each represents.
   // Mixing dir headers and file rows in one nav list lets keyboard users
   // reach folders too — wireArrowNav previously skipped dir headers
   // because only file rows were collected.
   const navRows: HTMLElement[] = [];
   const navEntries: NavEntry[] = [];
-  renderFileTreeNode(container, tree, selectedPath, selectedDir, modifiedPaths, handlers, navRows, navEntries);
+  renderFileTreeNode(container, tree, selection, modifiedPaths, handlers, navRows, navEntries);
 
   wireArrowNav(navRows, (row, entry) => {
     if (entry.kind === 'file') handlers.onSelectFile(entry.path);
@@ -473,8 +481,7 @@ function renderFilesColumn(
 function renderFileTreeNode(
   container: HTMLElement,
   node: FileTreeNode,
-  selectedPath: string | null,
-  selectedDir: string | null,
+  selection: RowSelection,
   modifiedPaths: ReadonlySet<string>,
   handlers: FilesColumnHandlers,
   navRows: HTMLElement[],
@@ -486,10 +493,7 @@ function renderFileTreeNode(
       const dirHeader = dirEl.createDiv({ cls: 'archivist-dir-header' });
       dirHeader.setAttribute('tabindex', '-1');
       dirHeader.setAttribute('role', 'option');
-      dirHeader.setAttribute(
-        'aria-selected',
-        child.fullPath === selectedDir ? 'true' : 'false',
-      );
+      selection.addRow(dirRowKey(child.fullPath), dirHeader);
       // Lucide folder icon — visual cue separating directories from files
       // without relying on extension-text-only inspection.
       const dirIconEl = dirHeader.createSpan({ cls: 'archivist-dir-icon' });
@@ -516,8 +520,7 @@ function renderFileTreeNode(
       renderFileTreeNode(
         childContainer,
         child,
-        selectedPath,
-        selectedDir,
+        selection,
         modifiedPaths,
         handlers,
         navRows,
@@ -534,7 +537,7 @@ function renderFileTreeNode(
       const fileEl = container.createDiv({ cls: rowCls });
       fileEl.setAttribute('tabindex', '-1');
       fileEl.setAttribute('role', 'option');
-      fileEl.setAttribute('aria-selected', child.fullPath === selectedPath ? 'true' : 'false');
+      selection.addRow(fileRowKey(child.fullPath), fileEl);
 
       // Lucide file icon — same intent as the folder icon: signal to the
       // user that THIS row represents a file (clickable for preview), not
@@ -672,7 +675,6 @@ export class BackupBrowserView extends ItemView {
   private _cachedTree: FileTreeNode | null = null;
 
   // State
-  private snapshots: SnapshotIndexEntry[] = [];
   /** Tier label per snapshot id, recomputed whenever the list loads (#99). */
   private tiers: ReadonlyMap<string, SnapshotTier> = new Map();
   private selectedSnapshot: SnapshotIndexEntry | null = null;
@@ -698,6 +700,10 @@ export class BackupBrowserView extends ItemView {
 
   // Cleanup hook for NoticeCenter subscription
   private unsubBanners: (() => void) | null = null;
+  /** aria-selected on snapshot rows, keyed by snapshot id (#137). */
+  private readonly snapshotSelection = new RowSelection();
+  /** aria-selected on file rows and dir headers, see fileRowKey / dirRowKey. */
+  private readonly fileSelection = new RowSelection();
 
   constructor(leaf: WorkspaceLeaf, deps: BackupBrowserDeps) {
     super(leaf);
@@ -838,19 +844,24 @@ export class BackupBrowserView extends ItemView {
       return;
     }
     if (this._closed) return;
-    this.snapshots = snapshots;
     this.tiers = this.deps.tiersFor?.(snapshots) ?? new Map();
 
+    this._renderSnapshotsList(snapshots);
+    this.snapshotsListEl.setAttribute('aria-busy', 'false');
+  }
+
+  /** Rebuild the snapshot rows; selection follows this.selectedSnapshot. */
+  private _renderSnapshotsList(snapshots: SnapshotIndexEntry[]): void {
+    this.snapshotSelection.select(this.selectedSnapshot?.id ?? null);
     const now = this.deps.now ? this.deps.now() : new Date();
     renderSnapshotsColumn(
       this.snapshotsListEl,
       snapshots,
-      this.selectedSnapshot?.id ?? null,
+      this.snapshotSelection,
       (snap) => { void this._selectSnapshot(snap); },
       now,
       this.tiers,
     );
-    this.snapshotsListEl.setAttribute('aria-busy', 'false');
   }
 
   private _renderSnapshotsLoadError(err: unknown): void {
@@ -927,7 +938,6 @@ export class BackupBrowserView extends ItemView {
     try {
       const snapshots = await this.deps.manifestCache.listSnapshotsNewestFirst();
       if (this._closed) return;
-      this.snapshots = snapshots;
       this.tiers = this.deps.tiersFor?.(snapshots) ?? new Map();
 
       const stillSelected = this.selectedSnapshot
@@ -953,15 +963,7 @@ export class BackupBrowserView extends ItemView {
         this.selectedSnapshot = stillSelected;
       }
 
-      const now = this.deps.now ? this.deps.now() : new Date();
-      renderSnapshotsColumn(
-        this.snapshotsListEl,
-        snapshots,
-        this.selectedSnapshot?.id ?? null,
-        (snap) => { void this._selectSnapshot(snap); },
-        now,
-        this.tiers,
-      );
+      this._renderSnapshotsList(snapshots);
     } catch (err) {
       // The void-ed click handler would otherwise drop this rejection.
       if (!this._closed) this._renderSnapshotsLoadError(err);
@@ -986,21 +988,10 @@ export class BackupBrowserView extends ItemView {
     this.selectedPath = null;
     this.selectedDir = null;
 
-    // Re-render the snapshots column so aria-selected (and the highlighted
-    // row styling that hangs off it) reflects the new selection. Without
-    // this, the previously-rendered rows keep their stale aria-selected
-    // attribute and only an internal field on the view changed.
-    if (this.snapshots) {
-      const now = this.deps.now ? this.deps.now() : new Date();
-      renderSnapshotsColumn(
-        this.snapshotsListEl,
-        this.snapshots,
-        snap.id,
-        (s) => { void this._selectSnapshot(s); },
-        now,
-        this.tiers,
-      );
-    }
+    // Move aria-selected (and the row styling that hangs off it) in place;
+    // the snapshot list itself has not changed (#137).
+    this.snapshotSelection.select(snap.id);
+    this.fileSelection.select(null);
 
     // Files column header reflects which snapshot's vault state we're
     // showing. "Files at snapshot" was generic; "Files at YYYY-MM-DD HH:MM"
@@ -1105,6 +1096,11 @@ export class BackupBrowserView extends ItemView {
   }
 
   private _renderFilesColumn(tree: FileTreeNode): void {
+    this.fileSelection.select(
+      this.selectedPath !== null ? fileRowKey(this.selectedPath)
+        : this.selectedDir !== null ? dirRowKey(this.selectedDir)
+          : null,
+    );
     const query = this.searchQuery.trim();
     if (query === '') {
       // Empty query — clear the live region; full tree shown.
@@ -1112,8 +1108,7 @@ export class BackupBrowserView extends ItemView {
       renderFilesColumn(
         this.filesListEl,
         tree,
-        this.selectedPath,
-        this.selectedDir,
+        this.fileSelection,
         this.modifiedPaths,
         {
           onSelectFile: (path) => { void this._selectFile(path); },
@@ -1144,8 +1139,7 @@ export class BackupBrowserView extends ItemView {
     renderFilesColumn(
       this.filesListEl,
       pruned,
-      this.selectedPath,
-      this.selectedDir,
+      this.fileSelection,
       this.modifiedPaths,
       {
         onSelectFile: (path) => { void this._selectFile(path); },
@@ -1240,11 +1234,8 @@ export class BackupBrowserView extends ItemView {
     const capturedSnap = this.selectedSnapshot;
     if (!capturedSnap) return;
 
-    // Re-render the files column so the clicked dir-header picks up
-    // aria-selected. Mirror of the file-row pattern in _selectFile.
-    if (this.fileState) {
-      this._renderFilesColumn(this._getTree());
-    }
+    // Move aria-selected to the clicked dir header in place (#137).
+    this.fileSelection.select(dirRowKey(prefix));
 
     // Compute the matching files from the already-materialized snapshot
     // state — no second materialize call needed; we have it in fileState.
@@ -1416,14 +1407,8 @@ export class BackupBrowserView extends ItemView {
     const capturedSnap = this.selectedSnapshot;
     if (!capturedSnap) return;
 
-    // Re-render the files column so the clicked row picks up
-    // aria-selected / the active-hover background. Same reason as in
-    // _selectSnapshot: state lives on the view but the DOM only reflects
-    // it at render time, so a fresh render is needed to surface the
-    // selection visually.
-    if (this.fileState) {
-      this._renderFilesColumn(this._getTree());
-    }
+    // Move aria-selected (and the row styling on it) in place (#137).
+    this.fileSelection.select(fileRowKey(path));
 
     // Show loading in preview — header swaps from generic "Preview" to the
     // file's basename so the user has a clear "this is what you're looking

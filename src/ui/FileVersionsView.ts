@@ -34,6 +34,7 @@ import { mapRestoreErrorToToast } from './restoreErrorToast';
 import { S } from './strings';
 import { formatSnapshotTimestamp } from './format';
 import { renderLoading, type ScheduleFn } from './loadingState';
+import { RowSelection } from './rowSelection';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -110,6 +111,8 @@ export class FileVersionsView extends ItemView {
   /** snapshot_id → tier (from deps.tiersFor) for tier-tag rendering. */
   private tierByID: ReadonlyMap<string, SnapshotTier> = new Map();
   private selectedSnapshotId: string | null = null;
+  /** aria-selected on the version rows, keyed by snapshot id (#137). */
+  private readonly rowSelection = new RowSelection();
   /**
    * The Component scoping the currently-rendered preview. We unload it
    * before rendering a new preview so each render does not leak a
@@ -318,6 +321,7 @@ export class FileVersionsView extends ItemView {
 
   private _renderVersionsList(): void {
     this.snapshotsListEl.empty();
+    this.rowSelection.clearRows();
     if (this.versions.length === 0) {
       this.snapshotsListEl.createEl('p', {
         text: S.FILE_VERSIONS_EMPTY,
@@ -350,10 +354,7 @@ export class FileVersionsView extends ItemView {
     const row = this.snapshotsListEl.createDiv({ cls: 'archivist-fv-snapshot-row' });
     row.setAttribute('tabindex', '-1');
     row.setAttribute('role', 'option');
-    row.setAttribute(
-      'aria-selected',
-      entry.snapshot_id === this.selectedSnapshotId ? 'true' : 'false',
-    );
+    this.rowSelection.addRow(entry.snapshot_id, row);
 
     // The visible parts double as the row's aria-label (#135): screen
     // readers do not reliably read a role="option" subtree, so the
@@ -396,8 +397,9 @@ export class FileVersionsView extends ItemView {
   private async _selectVersion(entry: VersionEntry): Promise<void> {
     const capturedId = entry.snapshot_id;
     this.selectedSnapshotId = capturedId;
-    // Re-render the list so the selected row picks up aria-selected.
-    this._renderVersionsList();
+    // Only the previous and the new row change; rebuilding the list would
+    // also detach the row that arrow-key navigation just focused.
+    this.rowSelection.select(capturedId);
 
     this.previewColEl.empty();
     this.previewColEl.createEl('h3', { text: S.FILE_VERSIONS_COL_PREVIEW });
