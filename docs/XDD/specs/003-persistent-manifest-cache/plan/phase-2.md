@@ -1,6 +1,6 @@
 ---
 title: "Phase 2: Tiered cache and history loader"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 2
 ---
@@ -36,7 +36,7 @@ phase: 2
 
 Turns `ManifestCache` into a three-tier, self-validating cache with a safe lifecycle, and adds the streaming history load.
 
-- [ ] **T2.1 Tiered load, validation, request sharing, memory budget** `[activity: backend-service]`
+- [x] **T2.1 Tiered load, validation, request sharing, memory budget** `[activity: backend-service]`
 
   1. Prime: `[ref: SDD/Implementation Examples; Tiered load]` `[ref: SDD/ADR-3]` `[ref: SDD/ADR-6]` `[ref: SDD/ADR-10]`; confirm that `blob_hashes` = `uniqueHashes(manifest)` (`SnapshotIndexStore.ts:135`, `BackupService.ts:757`)
   2. Test (`tests/services/manifest-cache.test.ts`):
@@ -77,7 +77,7 @@ Turns `ManifestCache` into a three-tier, self-validating cache with a safe lifec
      - [ ] Memory bounded, overflow read from disk `[ref: PRD/F2.4]`
      - [ ] Damaged, tampered or mismatched copies replaced silently `[ref: PRD/F5.2]` `[ref: PRD/F5.3]`
 
-- [ ] **T2.2 Index lifecycle: identity, reconcile, invalidate, commit, clear, stats** `[activity: backend-service]`
+- [x] **T2.2 Index lifecycle: identity, reconcile, invalidate, commit, clear, stats** `[activity: backend-service]`
 
   1. Prime: `[ref: SDD/ADR-4]` `[ref: SDD/ADR-10]` `[ref: SDD/Complex Logic; Reconcile]` `[ref: SDD/Runtime View; Clear; Backup commits on this device]` `[ref: SDD/Interface Specifications; ManifestCacheStats]`
   2. Test:
@@ -124,14 +124,14 @@ Turns `ManifestCache` into a three-tier, self-validating cache with a safe lifec
      - [ ] Clear drops everything; concurrent loads survive without re-caching `[ref: PRD/F6.3]` `[ref: PRD/F6.5]`
      - [ ] Stats for diagnostics `[ref: PRD/F7.2]`
 
-- [ ] **T2.3 HistoryLoader** `[activity: backend-service]`
+- [x] **T2.3 HistoryLoader** `[activity: backend-service]`
 
   1. Prime: `[ref: SDD/Interface Specifications; HistoryLoader]` `[ref: SDD/Implementation Examples; Ordered window]` `[ref: SDD/ADR-5]`
   2. Test (`tests/services/history-loader.test.ts`; fake `HistorySource` with per-id deferreds; injected `now` and `yieldToHost`):
      - **Traced table:** window 3, completion order C, A, B, E, D. The start order and the delivery order after each step match the SDD table exactly.
      - **Window and buffer:**
        - started-but-not-settled ≤ window;
-       - settled-but-not-delivered ≤ reorder buffer;
+       - outstanding (started, not delivered) ≤ window + reorder buffer, so settled-but-not-delivered ≤ window + reorder buffer − 1;
        - a slow head does not stop new starts until `window + reorderBuffer` items are outstanding;
        - an item exceeding `itemTimeoutMs` counts as failed and the load continues.
      - **Events:**

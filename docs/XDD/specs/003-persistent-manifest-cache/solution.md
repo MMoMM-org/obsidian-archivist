@@ -509,7 +509,7 @@ export class HistoryLoader {
   constructor(deps: {
     source: HistorySource; logger: Logger;
     window?: number;            // max loads in flight, default 8
-    reorderBuffer?: number;     // max completed-but-undelivered, default 24
+    reorderBuffer?: number;     // extra outstanding capacity beyond the window (outstanding ≤ window + reorderBuffer), default 24
     itemTimeoutMs?: number;     // per-manifest deadline → counted as failed, default 30_000
     now?: () => number; yieldToHost?: () => Promise<void>;   // injectable for tests
   });
@@ -659,7 +659,7 @@ Edge cases:
 
 ```typescript
 // Guidance. entries are newest → oldest (listSnapshotsNewestFirst), pinned for the whole load.
-// in-flight = started - settled ≤ window; settled-but-undelivered ≤ reorderBuffer.
+// in-flight = started - settled ≤ window; outstanding = started - delivered ≤ window + reorderBuffer.
 const results = new Array<Promise<Outcome>>(entries.length);
 let next = 0, settled = 0;
 const start = (i: number) => {
@@ -936,7 +936,7 @@ stateDiagram-v2
     - `manifest_cache_write_failed {id, code}`;
     - `manifest_cache_remove_failed {id, code}` (a non-ENOENT removal error; added during T1.2);
     - `manifest_cache_identity_reset {}`;
-    - `manifest_cache_cleared {failed}`;
+    - `manifest_cache_cleared {failed, code?}` (`code` when the clear itself failed);
     - `manifest_cache_disabled {code}`;
     - `manifest_cache_reconcile_failed {code}`.
   - Errors are logged by code only through one helper, `errCode(err: unknown): string` (`err.code ?? err.name ?? 'unknown'`). The Error object, its message and any `path` field are never passed to the logger (adapter errors carry the absolute plugin-folder path).
@@ -1011,7 +1011,7 @@ stateDiagram-v2
   - Trade-offs: reconnecting re-downloads manifests once.
   - User confirmed: 2026-11-29
 
-- [x] ADR-10 **One cache generation instead of a store epoch:** `ManifestCache.generation` is bumped by `invalidateIndex`, `clearAll` and an identity reset; index loads and manifest loads capture it at start and neither assign the index nor remember/persist results when it moved. The store keeps a single FIFO queue for write/remove/clear.
+- [x] ADR-10 **One cache generation instead of a store epoch:** `ManifestCache.generation` is bumped by `invalidateIndex`, `clearAll` and an identity reset; index loads and manifest loads capture it at start and neither assign the index nor remember/persist results when it moved. Exception (found in T2.2): a load waiting on an index load whose identity check caused the reset (or a pinned load whose own identity check did) adopts the post-reset generation, because it has read no disk before the check; any other bump keeps it stale. The store keeps a single FIFO queue for write/remove/clear.
   - Rationale: the epoch captured at enqueue time missed loads that started before a clear (review SEC-004, ROB-001/002); the queue order already covers queued writes (COMPAT-005).
   - Trade-offs: a load racing a clear, an invalidation or an identity reset is served once without caching; manifests in flight when retention runs are downloaded once more next time.
   - User confirmed: 2026-11-29 (review fix)
