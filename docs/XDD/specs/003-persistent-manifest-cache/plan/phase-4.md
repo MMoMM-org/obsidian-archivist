@@ -1,6 +1,6 @@
 ---
 title: "Phase 4: Documentation and end-to-end validation"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 4
 ---
@@ -30,7 +30,7 @@ phase: 4
 
 Documents the new local data and proves the whole flow end to end.
 
-- [ ] **T4.1 Documentation** `[activity: documentation]` `[parallel: true]`
+- [x] **T4.1 Documentation** `[activity: documentation]` `[parallel: true]`
 
   1. Prime: `[ref: PRD/F8]`; files above; spec 001 ADR-11, ADR-15
   2. Test (review checklist):

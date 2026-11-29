@@ -121,7 +121,7 @@ common cases. But for the edge cases above, the file location and
 field shape are:
 
 ```jsonc
-// .obsidian/plugins/obsidian-archivist/data.json
+// .obsidian/plugins/archivist/data.json
 {
   "schema_version": "1.0",
   "vault_id": "3f2a8c1e-7d4b-4f12-a1c0-bc5d76e9a2e1",  // ← edit this

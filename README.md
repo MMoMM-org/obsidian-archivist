@@ -223,7 +223,7 @@ npm audit         # Dependency audit
 - [Architecture overview — how Archivist actually works](docs/architecture-overview.md) — User-facing primer on the moving parts.
 - [Commands reference](docs/commands-reference.md) — Every command Archivist contributes to the Obsidian command palette.
 - [Future Features](docs/future-features.md) — Backlog of post-V1 enhancements that have a clear motivating use case but are intentionally deferred.
-- [Settings reference](docs/settings-reference.md) — Hand-authored companion to [Configuration](configuration.md).
+- [Settings reference](docs/settings-reference.md) — Hand-authored companion to [Configuration](docs/configuration.md).
 <!-- doc-product:documentation:end -->
 
 ## License

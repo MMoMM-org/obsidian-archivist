@@ -58,7 +58,7 @@ Archivist keeps the following files in its plugin folder, `<vault>/.obsidian/plu
 | `device.json` | This device's id, its label and whether it is the designated backup device. | No. | Not recommended. Archivist creates a new device id, and this device stops backing up until you turn on **This device backs up the vault** (Settings → Schedule) again. |
 | `manifest-cache/` | The local manifest cache: copies of snapshot manifests (`<snapshot-id>.json`, one per snapshot) and `meta.json`, which records the vault prefix and vault id the copies belong to. | No. | Yes. Missing copies are downloaded again when needed. |
 
-Obsidian Sync carries `data.json` only. Archivist writes the other files directly (`adapter.write`), so Obsidian Sync does not carry them to your other devices. Your Dropbox tokens are not in this folder; see "Security of local credentials".
+Of the plugin's own data, Obsidian Sync carries only `data.json`. Archivist writes the other files directly (`adapter.write`), so Obsidian Sync does not carry them to your other devices. Your Dropbox tokens are not in this folder; see "Security of local credentials".
 
 ### The local manifest cache
 
