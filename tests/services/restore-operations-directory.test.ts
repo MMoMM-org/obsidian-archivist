@@ -1,10 +1,12 @@
-// restoreDirectory — sequential per-file restore over a snapshot prefix.
+// restoreDirectory — per-file restore over a snapshot prefix, a few files
+// at a time (#136).
 //
 // Covers:
 //   - prefix filter inclusion/exclusion (foo vs foobar collision guard)
 //   - trailing-slash normalization
 //   - root-level rejection (empty prefix)
 //   - partial failure (loop continues past a file-level error)
+//   - concurrency cap and completion-order-independent results
 //   - shared timestamp for as-copy mode (no sibling-name collisions)
 
 import { describe, expect, it, vi } from 'vitest';
@@ -27,7 +29,7 @@ function makeLogger(): Logger {
 
 /** Manifest with files spread across two near-named directories — used to
  *  prove the prefix filter does not match `foo` against `foobar/`. */
-function makeManifest(): SnapshotManifest {
+function makeManifest(extraFiles: string[] = []): SnapshotManifest {
   return {
     schema_version: '1.0',
     id: '2026-04-20T03-00-full',
@@ -43,6 +45,9 @@ function makeManifest(): SnapshotManifest {
       'foo/sub/c.md': { hash: HASH_A, size: 5, mtime: 1000 },
       'foobar/x.md': { hash: HASH_A, size: 5, mtime: 1000 },
       'other/y.md': { hash: HASH_A, size: 5, mtime: 1000 },
+      ...Object.fromEntries(
+        extraFiles.map((path) => [path, { hash: HASH_A, size: 5, mtime: 1000 }]),
+      ),
     },
     deleted: [],
     renames: [],
@@ -59,7 +64,13 @@ interface VaultCall {
   path: string;
 }
 
-function makeFakeVault(opts: { failPaths?: Set<string> } = {}): {
+interface FakeVaultOpts {
+  failPaths?: Set<string>;
+  /** Awaited inside writeAtomic, before the simulated failure check. */
+  onWrite?: (path: string) => Promise<void>;
+}
+
+function makeFakeVault(opts: FakeVaultOpts = {}): {
   vault: VaultAdapter;
   calls: VaultCall[];
 } {
@@ -70,6 +81,7 @@ function makeFakeVault(opts: { failPaths?: Set<string> } = {}): {
     },
     writeAtomic: async (path: string): Promise<void> => {
       calls.push({ op: 'writeAtomic', path });
+      await opts.onWrite?.(path);
       if (opts.failPaths?.has(path)) {
         throw new Error(`simulated failure for ${path}`);
       }
@@ -79,9 +91,9 @@ function makeFakeVault(opts: { failPaths?: Set<string> } = {}): {
   return { vault: fake, calls };
 }
 
-interface HarnessOpts {
-  failPaths?: Set<string>;
+interface HarnessOpts extends FakeVaultOpts {
   now?: () => number;
+  extraFiles?: string[];
 }
 
 function makeHarness(opts: HarnessOpts = {}): {
@@ -89,7 +101,7 @@ function makeHarness(opts: HarnessOpts = {}): {
   vaultCalls: VaultCall[];
   logger: Logger;
 } {
-  const manifest = makeManifest();
+  const manifest = makeManifest(opts.extraFiles);
   const dropbox = {
     downloadBytes: async () => new Uint8Array([1, 2, 3, 4, 5]),
   };
@@ -100,7 +112,7 @@ function makeHarness(opts: HarnessOpts = {}): {
     hasher: async () => HASH_A,
   });
 
-  const { vault, calls } = makeFakeVault({ failPaths: opts.failPaths });
+  const { vault, calls } = makeFakeVault({ failPaths: opts.failPaths, onWrite: opts.onWrite });
   const logger = makeLogger();
 
   const deps: RestoreOperationsDeps = {
@@ -181,6 +193,67 @@ describe('restoreDirectory — partial failure', () => {
     // Writes were attempted on every file (loop didn't bail).
     const writes = h.vaultCalls.filter((c) => c.op === 'writeAtomic').map((c) => c.path);
     expect(writes).toEqual(expect.arrayContaining(['foo/a.md', 'foo/b.md', 'foo/sub/c.md']));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Concurrency (#136)
+// ---------------------------------------------------------------------------
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+describe('restoreDirectory — concurrency', () => {
+  const bigDir = Array.from({ length: 10 }, (_, i) => `big/f${String(i).padStart(2, '0')}.md`);
+
+  it('restores several files at once, but never more than 4', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const h = makeHarness({
+      extraFiles: bigDir,
+      onWrite: async () => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await sleep(5);
+        inFlight--;
+      },
+    });
+    const result = await h.ops.restoreDirectory('big', '2026-04-20T03-00-full', 'in_place');
+    expect(result).toEqual({ ok: 10, failed: [] });
+    expect(peak).toBe(4);
+  });
+
+  it('reports failures in path order even when files finish out of order', async () => {
+    // big/f00.md finishes last; f00 and f05 fail.
+    const h = makeHarness({
+      extraFiles: bigDir,
+      failPaths: new Set(['big/f00.md', 'big/f05.md']),
+      onWrite: async (path) => {
+        if (path === 'big/f00.md') await sleep(30);
+      },
+    });
+    const result = await h.ops.restoreDirectory('big', '2026-04-20T03-00-full', 'in_place');
+    expect(result.ok).toBe(8);
+    expect(result.failed.map((f) => f.path)).toEqual(['big/f00.md', 'big/f05.md']);
+    const writes = h.vaultCalls.filter((c) => c.op === 'writeAtomic').map((c) => c.path);
+    expect([...writes].sort()).toEqual(bigDir);
+  });
+
+  it('keeps the shared as-copy timestamp across parallel files', async () => {
+    const h = makeHarness({
+      extraFiles: bigDir,
+      now: (() => {
+        let t = new Date('2026-04-24T10:00:00Z').getTime();
+        return (): number => t++;
+      })(),
+      onWrite: () => sleep(1),
+    });
+    const result = await h.ops.restoreDirectory('big', '2026-04-20T03-00-full', 'as_copy');
+    expect(result.ok).toBe(10);
+    const writes = h.vaultCalls.filter((c) => c.op === 'writeAtomic').map((c) => c.path);
+    const tsValues = new Set(writes.map((p) => p.match(/\.restored-([0-9TZ-]+)\./)?.[1]));
+    expect(tsValues.size).toBe(1);
   });
 });
 

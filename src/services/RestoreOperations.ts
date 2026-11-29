@@ -22,6 +22,7 @@ import type { VaultAdapter } from '../infra/VaultAdapter';
 import type { Logger } from '../infra/Logger';
 import { sha256hex } from '../infra/Hasher';
 import { normalizeDirPrefix, pathsUnderDir } from '../util/dirPrefix';
+import { mapWithConcurrency } from '../util/concurrency';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -51,6 +52,13 @@ export interface RestoreDirectoryResult {
   ok: number;
   failed: Array<{ path: string; error: string }>;
 }
+
+/**
+ * Files a directory restore works on at once. Every Dropbox call already
+ * passes the shared token-bucket gate in DropboxClient, so a small cap
+ * speeds up large restores without risking 429 floods (#136).
+ */
+const DIR_RESTORE_CONCURRENCY = 4;
 
 // ---------------------------------------------------------------------------
 // Binary detection (for copyToClipboard gate)
@@ -109,10 +117,11 @@ export class RestoreOperations {
   /**
    * Restore every file under a directory prefix from a snapshot.
    *
-   * Sequential per-file restore via the same hash-verified pipeline as
-   * single-file restores — no all-or-nothing atomicity. Failed files are
-   * collected and reported; the loop continues past a failure so the user
-   * gets a partial result instead of a half-done restore aborting mid-way.
+   * Per-file restore via the same hash-verified pipeline as single-file
+   * restores, up to DIR_RESTORE_CONCURRENCY files at a time — no
+   * all-or-nothing atomicity. Failed files are collected and reported in
+   * path order; the batch continues past a failure so the user gets a
+   * partial result instead of a half-done restore aborting mid-way.
    *
    * For `as_copy` mode a single timestamp is computed once at the start of
    * the batch and shared across every per-file copy path. This guarantees
@@ -148,23 +157,33 @@ export class RestoreOperations {
     // the same `.restored-<ts>.<ext>` suffix. Use undefined (not 0) on the
     // in_place branch to flow through the buildCopyPath fallback contract.
     const sharedTs = mode === 'as_copy' ? this.now() : undefined;
-    let ok = 0;
-    const failed: Array<{ path: string; error: string }> = [];
 
-    for (const path of matches) {
-      try {
-        if (mode === 'in_place') {
-          await this.restoreInPlaceWithState(path, snapshotId, state);
-        } else {
-          // sharedTs is defined here — narrowed by the mode check above.
-          await this.restoreAsCopyWithSharedTimestamp(path, snapshotId, sharedTs!, state);
+    // Each file settles to null (restored) or its error message. Results
+    // come back in path order, so `failed` does not depend on which
+    // download happened to finish first.
+    const outcomes = await mapWithConcurrency(
+      matches,
+      DIR_RESTORE_CONCURRENCY,
+      async (path): Promise<string | null> => {
+        try {
+          if (mode === 'in_place') {
+            await this.restoreInPlaceWithState(path, snapshotId, state);
+          } else {
+            // sharedTs is defined here — narrowed by the mode check above.
+            await this.restoreAsCopyWithSharedTimestamp(path, snapshotId, sharedTs!, state);
+          }
+          return null;
+        } catch (err) {
+          return err instanceof Error ? err.message : String(err);
         }
-        ok++;
-      } catch (err) {
-        const error = err instanceof Error ? err.message : String(err);
-        failed.push({ path, error });
-      }
-    }
+      },
+    );
+
+    const failed: Array<{ path: string; error: string }> = [];
+    outcomes.forEach((error, i) => {
+      if (error !== null) failed.push({ path: matches[i], error });
+    });
+    const ok = matches.length - failed.length;
 
     this.deps.logger.info('dir_restore_done', {
       dir: normalized,
