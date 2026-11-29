@@ -52,6 +52,7 @@ function makeCtx(opts: StubOpts = {}): {
       confirmCalls += 1;
       return opts.confirmResult ?? true;
     },
+    manifestCache: { clear: async () => {} },
   };
 
   return {

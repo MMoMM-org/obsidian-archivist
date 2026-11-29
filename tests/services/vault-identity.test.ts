@@ -83,6 +83,7 @@ function makeVaultIdentity(opts?: {
   initialLocalId?: string | null;
   remoteAt?: VaultMeta | null;
   generateId?: () => string;
+  onVaultIdChanged?: () => void;
 }): {
   vi: VaultIdentity;
   store: ReturnType<typeof makeFakePluginStore>;
@@ -101,6 +102,7 @@ function makeVaultIdentity(opts?: {
     logger: makeLogger() as never,
     generateId: opts?.generateId ?? (() => VALID_UUID_A),
     now: () => NOW,
+    ...(opts?.onVaultIdChanged ? { onVaultIdChanged: opts.onVaultIdChanged } : {}),
   });
   return { vi: id, store, dropbox };
 }
@@ -298,5 +300,48 @@ describe('VaultIdentity log redaction', () => {
       'vault_meta_claimed',
       { vault_id: '3f2a8c1e…' },
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// onVaultIdChanged (spec 003 T3.1): every saveVaultId tells the manifest cache
+// ---------------------------------------------------------------------------
+
+describe('VaultIdentity.onVaultIdChanged', () => {
+  function withHook(opts: Parameters<typeof makeVaultIdentity>[0] = {}) {
+    const seen: Array<string | null> = [];
+    const made = makeVaultIdentity({ ...opts, onVaultIdChanged: () => seen.push(made.store.currentVaultId) });
+    return { ...made, seen };
+  }
+
+  it('fires after a fresh local id is saved', async () => {
+    const { vi: identity, seen } = withHook({ initialLocalId: null });
+    await identity.ensureLocalVaultId();
+    expect(seen).toEqual([VALID_UUID_A]);
+  });
+
+  it('does not fire when the local id already exists', async () => {
+    const { vi: identity, seen } = withHook({ initialLocalId: VALID_UUID_A });
+    await identity.ensureLocalVaultId();
+    expect(seen).toEqual([]);
+  });
+
+  it('fires after an adoption is saved', async () => {
+    const { vi: identity, seen } = withHook({ initialLocalId: VALID_UUID_A });
+    await identity.adoptVaultId(VALID_UUID_B);
+    expect(seen).toEqual([VALID_UUID_B]);
+  });
+
+  it('does not fire for a rejected adoption', async () => {
+    const { vi: identity, seen } = withHook({ initialLocalId: VALID_UUID_A });
+    await expect(identity.adoptVaultId('not-a-uuid')).rejects.toThrow();
+    expect(seen).toEqual([]);
+  });
+
+  it('fires when checkConsistency regenerates a missing local id', async () => {
+    const { vi: identity, seen } = withHook({ initialLocalId: null, remoteAt: null });
+    const check = await identity.checkConsistency();
+    expect(check.kind).toBe('fresh-folder');
+    expect(seen).toEqual([VALID_UUID_A]);
   });
 });

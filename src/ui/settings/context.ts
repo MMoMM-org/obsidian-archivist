@@ -25,6 +25,10 @@ export interface OAuthSurface {
   beginAuth(): Promise<void>;
 }
 
+export interface ManifestCacheSurface {
+  clear(): Promise<void>;
+}
+
 export interface RetentionProfile {
   /** Approximate vault size in bytes (from index statistics). */
   vault_bytes: number;
@@ -55,6 +59,8 @@ export interface SettingsContext {
   oauth: OAuthSurface;
   getRetentionProfile: () => RetentionProfile;
   estimateRetention: (profile: RetentionProfile, settings: PluginSettings) => RetentionEstimate;
+  /** Clears the local manifest copies and shows the outcome notice (spec 003, PRD F6). */
+  manifestCache: ManifestCacheSurface;
   /** Opens a confirmation dialog; resolves with the user's choice. */
   confirm: (opts: { title: string; body: string; okLabel: string; cancelLabel: string }) => Promise<boolean>;
 }

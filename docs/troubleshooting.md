@@ -112,6 +112,28 @@ diagnostics** shows the chain
 length since the last full backup, which is the main cause of slow
 loads.
 
+File versions (*Restore…*) and **Show history of current file** read
+one manifest per snapshot. Archivist keeps a copy of each manifest on
+the device, the local manifest cache (see
+[PRIVACY.md → Local data](../PRIVACY.md#local-data)), so after the first
+load they read it from the device instead of Dropbox, also after a
+restart. File versions lists versions as they are found and shows
+*"Checked N of M snapshots…"*. If some snapshots cannot be read, it
+keeps the versions it found and shows *"N snapshots could not be
+read."* Show history shows *"Collecting versions…"* when collecting
+takes longer than half a second, and stops after 60 seconds without
+opening the list.
+
+If history stays slow, or a version list looks wrong, open
+**Settings → Archivist → Advanced** and click **Clear local manifest
+cache**. This deletes the copies on this device only; your backups in
+Dropbox are not affected, and the copies are downloaded again on the
+next load. With diagnostic logging on, **Show diagnostics** shows the
+cache: `manifest cache on device` (number of saved copies and their
+size), `manifest cache in memory` and `manifest requests this session`
+(how many manifests came from memory, from the device and from
+Dropbox, and how many local copies were rejected).
+
 ### Archivist settings don't appear in Obsidian's settings search
 
 Obsidian's settings search finds Archivist's settings only with
@@ -155,20 +177,51 @@ Useful log prefixes:
 - `backup_` — backup lifecycle (start, files written, done).
 - `fsm_transition` — scheduler state changes (only visible with
   diagnostic logging on).
-- `manifest_cache_invalidated` — cache flush events after a commit or
-  a retention prune (diagnostic logging only).
+- `manifest_cache_*` — the local manifest cache (diagnostic logging
+  only; ids and error codes, never paths):
+  - `manifest_cache_invalidated` — the cached snapshot list was dropped
+    (after a retention prune, a repair, a failed backup, a rebuilt
+    snapshot list or a vault id change).
+  - `manifest_cache_committed` (`id`) — a snapshot this device backed up
+    was added to the cache.
+  - `manifest_cache_rejected` (`id`, `reason`: `corrupt` or `mismatch`)
+    — a local copy was damaged or did not match the snapshot list; it is
+    deleted and downloaded again.
+  - `manifest_cache_evicted` (`count`, `reason`) — local copies of
+    snapshots no longer in the snapshot list were deleted.
+  - `manifest_cache_identity_reset` — the folder belonged to another
+    vault prefix or vault id and was cleared.
+  - `manifest_cache_cleared` (`failed`, `code` if the clear itself
+    failed) — the cache was cleared (disconnect, account switch or the
+    **Clear local manifest cache** button).
+  - `manifest_cache_disabled` (`code`) — the folder could not be
+    checked or prepared; for the rest of the session manifests are read
+    from Dropbox only.
+  - `manifest_cache_write_failed` / `manifest_cache_remove_failed`
+    (`id`, `code`), `manifest_cache_reconcile_failed` (`code`),
+    `manifest_cache_commit_failed` (`code`) and
+    `manifest_cache_account_switch_clear_failed` (`code`) — a cache file
+    operation failed. Archivist falls back to Dropbox; backups are not
+    affected.
+- `manifest_cache_invalidate_failed` (`error`) — dropping the cached
+  snapshot list after a retention prune failed (warning, always logged).
 - Timing lines for slow loads and restores (diagnostic logging only):
   `snapshot_index_loaded` (snapshot count, download and parse time),
-  `manifest_loaded` (cache hit or miss, download time),
+  `manifest_loaded` (`source`: `memory`, `disk` or `dropbox`; snapshot
+  type, file count and load time),
   `materialize_done` (how many snapshots a restore had to replay),
-  `restore_blob_fetched`, `history_manifests_loaded` (File versions and
-  Show history: how many snapshot manifests were loaded, cache hits and
-  misses, duration), `chain_walk_done` (chain length checked at
+  `restore_blob_fetched`, `history_loaded` (File versions and Show
+  history: snapshot count, versions found, manifests from memory, disk
+  and Dropbox, failed count, time to the first version, longest parse
+  and longest task, total time), `chain_walk_done` (chain length checked at
   the first backup of a session) and `backup_run_started` /
   `backup_run_done` (backup kind, reason and duration).
 - `full_schedule_check` — at startup: when the last full backup ran,
   when the next one is due, and whether one is overdue (diagnostic
   logging only).
+- `show_history_command` / `show_history_command_failed` (`code`,
+  `ms`) — the *Show history of current file* command started or failed
+  (no path is logged).
 - `retention_pruned` — one line per snapshot retention deleted.
 - `repair_` / `gc_` — repair commands and garbage-collection sweeps.
 

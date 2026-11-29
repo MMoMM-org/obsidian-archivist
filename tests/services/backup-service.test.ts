@@ -2385,3 +2385,77 @@ describe('BackupService — chain-walk depth ceiling (Cluster G)', () => {
     expect(fallback!.payload).toMatchObject({ reason: 'missing_manifest' });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Tests: committed result for the manifest cache (spec 003 T3.1, ADR-4)
+// ---------------------------------------------------------------------------
+
+describe('BackupService — committed result', () => {
+  const corruptOnce = (indexState: { snapshots: { id: string }[] }) => {
+    let calls = 0;
+    return {
+      append: vi.fn(async (entry: { id: string }) => {
+        calls += 1;
+        if (calls === 1) throw new CorruptionError('SNAPSHOT_INDEX_INVALID', 'Malformed JSON response', false);
+        indexState.snapshots.push(entry);
+      }),
+      read: vi.fn(async () => ({ schema_version: '1.0', last_updated_at: 'x', ...indexState })),
+    };
+  };
+
+  it('runFull returns the committed entry and manifest as written to Dropbox', async () => {
+    const { service, dropbox } = makeHarness(makeVaultFiles(3));
+
+    const result = await service.runFull();
+
+    const written = dropbox.store.get(getManifestPaths(dropbox.store)[0]) as { id: string };
+    const index = dropbox.store.get(SNAPSHOT_INDEX_PATH) as { snapshots: unknown[] };
+    expect(result.filesWritten).toBe(3);
+    expect(result.committed?.manifest).toEqual(written);
+    expect(result.committed?.entry).toEqual(index.snapshots[0]);
+    expect(result.committed?.indexRebuilt).toBe(false);
+  });
+
+  it('runIncremental returns the committed inc', async () => {
+    const vaultFiles = new Map([['notes/a.md', new TextEncoder().encode('a')]]);
+    let tick = 0;
+    const timestamps = ['2026-04-24T10:00:00.000Z', '2026-04-24T10:01:00.000Z', '2026-04-24T11:00:00.000Z'];
+    const { service, pluginStore } = makeHarness(vaultFiles, {
+      now: () => timestamps[Math.min(tick++, timestamps.length - 1)],
+    });
+    await runFullAndPrime(service, pluginStore);
+    vaultFiles.set('notes/a.md', new TextEncoder().encode('a2'));
+    pluginStore.setQueue({
+      ...emptyEventQueue(),
+      entries: [makeEntry({ type: 'modify', path: 'notes/a.md', observed_at: '2026-04-24T10:30:00.000Z' })],
+    });
+
+    const result = await service.runIncremental();
+
+    expect(result.committed?.manifest.type).toBe('inc');
+    expect(result.committed?.entry.id).toBe(result.committed?.manifest.id);
+    expect(result.committed?.indexRebuilt).toBe(false);
+  });
+
+  it('a no-change inc returns no committed snapshot', async () => {
+    const { service, pluginStore } = makeHarness(makeVaultFiles(2));
+    await runFullAndPrime(service, pluginStore);
+
+    const result = await service.runIncremental();
+
+    expect(result).toEqual({ filesWritten: 0 });
+  });
+
+  it('sets indexRebuilt only when the append self-healed the index', async () => {
+    const indexState = { snapshots: [] as { id: string }[] };
+    const { service } = makeHarness(makeVaultFiles(2), {
+      snapshotIndexStore: corruptOnce(indexState) as never,
+      rebuildSnapshotIndex: vi.fn(async () => undefined),
+    });
+
+    const result = await service.runFull();
+
+    expect(result.committed?.indexRebuilt).toBe(true);
+    expect(result.committed?.entry.id).toBe(indexState.snapshots[0].id);
+  });
+});

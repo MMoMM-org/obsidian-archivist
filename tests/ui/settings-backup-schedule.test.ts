@@ -52,6 +52,7 @@ function makeCtx(opts: StubOpts = {}): {
     getRetentionProfile: () => ({ vault_bytes: 0, avg_edits_per_day: 0 }),
     estimateRetention: () => ({ snapshots: 0, gb: 0 }),
     confirm: async () => true,
+    manifestCache: { clear: async () => {} },
   };
 
   return {

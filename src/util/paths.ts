@@ -90,8 +90,15 @@ export function snapshotsDir(prefix: string): string {
   return `${vaultRoot(prefix)}/snapshots`;
 }
 
+/**
+ * Snapshot id form (ISO-with-dashes + type). Shared by every place that
+ * turns an id into a path — Dropbox (`snapshotPath`) and the local
+ * manifest cache (spec 003 ADR-8) — so a crafted id never becomes a path.
+ */
+export const SNAPSHOT_ID_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-(full|inc)$/;
+
 export function snapshotPath(manifest: Pick<SnapshotManifest, 'vault_prefix' | 'id'>): string {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-(full|inc)$/.test(manifest.id)) {
+  if (!SNAPSHOT_ID_RE.test(manifest.id)) {
     throw new PathError(
       'INVALID_SNAPSHOT_ID',
       `manifest id must be ISO-with-dashes form (YYYY-MM-DDThh-mm-<type>): ${manifest.id}`,

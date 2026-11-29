@@ -153,6 +153,10 @@ these only when you have a specific reason.
 - **Upload chunk size (MB)** sets the chunk size for large file
   uploads. Defaults to 8. Range: 4–64. Smaller chunks reduce
   memory use; larger chunks reduce round-trips on big files.
+- **Clear local manifest cache** deletes the manifest copies kept on
+  this device for a faster *Restore…* and *Show history*. It asks for
+  confirmation and removes no backups; the copies are downloaded again
+  when needed.
 
 ## Dropbox account
 
@@ -181,6 +185,9 @@ folder that already has backups live in
 The previous account's `Apps/Archivist/<vault-prefix>/` folder stays
 where it is — Archivist's disconnect does not touch remote data. If
 you want to clean it up, do so manually in the Dropbox web UI.
+
+Disconnecting, or reconnecting with a different Dropbox account, also
+clears the local manifest cache; reconnecting the same account keeps it.
 
 ### Where credentials are stored
 

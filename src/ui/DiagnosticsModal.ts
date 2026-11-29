@@ -17,13 +17,20 @@ import { Modal, type App } from 'obsidian';
 import { makeContentElHandle, type ModalHandle } from './ConfirmRestoreModal';
 import { captureFocus } from './focus';
 import { S } from './strings';
+import { formatBytes } from './FileHistoryModal';
 import type { SnapshotIndexEntry } from '../model/SnapshotIndex';
 import type { BackupProgressSnapshot } from '../services/BackupProgress';
 import type { PluginSettings } from '../model/Settings';
+import type { ManifestCacheStats } from '../services/ManifestCache';
 
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
+
+/** Count and bytes of the manifests saved on the device; null without a disk tier. */
+export type ManifestDiskStats = { count: number; bytes: number } | null;
+
+export type ManifestCacheDiagnostics = ManifestCacheStats & { disk: ManifestDiskStats };
 
 export interface DiagnosticsInput {
   generatedAt: number;
@@ -37,7 +44,7 @@ export interface DiagnosticsInput {
   lastError: { code: string; kind: 'inc' | 'full'; at: number } | null;
   /** Remote snapshot index entries, or null when the index could not be loaded. */
   snapshots: SnapshotIndexEntry[] | null;
-  manifestCache: { cached: number; max: number; hits: number; misses: number };
+  manifestCache: ManifestCacheDiagnostics;
   progress: BackupProgressSnapshot | null;
   settings: Pick<PluginSettings, 'schedule' | 'retention' | 'advanced'>;
 }
@@ -74,6 +81,27 @@ export function chainDepthFromIndex(
     cursor = entry.parent_id;
   }
   return { depth, complete: false };
+}
+
+/**
+ * Picks the known stat fields so nothing else a caller attaches can reach the
+ * report (metadata only, PRD F7.3).
+ */
+export function manifestCacheDiagnostics(stats: ManifestCacheStats, disk: ManifestDiskStats): ManifestCacheDiagnostics {
+  const { memoryEntries, memoryWeight, memoryBudget, fromMemory, fromDisk, fromDropbox, rejected } = stats;
+  return {
+    memoryEntries, memoryWeight, memoryBudget, fromMemory, fromDisk, fromDropbox, rejected,
+    disk: disk ? { count: disk.count, bytes: disk.bytes } : null,
+  };
+}
+
+function manifestCacheLines(mc: ManifestCacheDiagnostics): string[] {
+  const disk = mc.disk ? `${mc.disk.count} saved, ${formatBytes(mc.disk.bytes)}` : 'not available';
+  return [
+    `manifest cache on device: ${disk}`,
+    `manifest cache in memory: ${mc.memoryEntries} entries, weight ${mc.memoryWeight}/${mc.memoryBudget}`,
+    `manifest requests this session: ${mc.fromMemory} from memory, ${mc.fromDisk} from device, ${mc.fromDropbox} from Dropbox, ${mc.rejected} rejected copies`,
+  ];
 }
 
 function iso(epochMs: number | null): string {
@@ -128,9 +156,8 @@ export function buildDiagnosticsReport(input: DiagnosticsInput): string {
   } else {
     lines.push('snapshots: unknown (snapshot index not loaded)');
   }
-  const mc = input.manifestCache;
   lines.push(
-    `manifest cache: ${mc.cached}/${mc.max} cached, ${mc.hits} hits, ${mc.misses} misses`,
+    ...manifestCacheLines(input.manifestCache),
     '',
     '# Settings',
     `full backup: ${schedule.full_cadence}, day ${schedule.full_day_of_week}, ${schedule.full_time_of_day}`,

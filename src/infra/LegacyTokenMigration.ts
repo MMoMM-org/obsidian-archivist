@@ -8,6 +8,7 @@
 
 import type { Plugin } from 'obsidian';
 import type { Logger } from './Logger';
+import { resolvePluginDir } from './PluginStore';
 import { type Tokens, TokenStore } from './TokenStore';
 
 /** Mirror of `TokenStore`'s constant — duplicated here so a future rename of
@@ -37,9 +38,7 @@ export async function migrateLegacyTokensIfPresent(
   tokenStore: TokenStore,
   logger: Logger,
 ): Promise<void> {
-  const pluginDir =
-    plugin.manifest.dir ??
-    `${plugin.app.vault.configDir}/plugins/${plugin.manifest.id}`;
+  const pluginDir = resolvePluginDir(plugin);
   const legacyPath = `${pluginDir}/tokens.json`;
   const adapter = plugin.app.vault.adapter;
 

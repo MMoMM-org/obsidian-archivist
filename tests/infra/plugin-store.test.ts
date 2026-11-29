@@ -4,7 +4,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../src/infra/Logger';
-import { PluginStore } from '../../src/infra/PluginStore';
+import { PluginStore, resolvePluginDir } from '../../src/infra/PluginStore';
 import { DEFAULT_SETTINGS } from '../../src/model/Settings';
 import type { PluginSettings } from '../../src/model/Settings';
 import type { LocalIndex } from '../../src/model/Index';
@@ -696,5 +696,21 @@ describe('DEFAULT_SETTINGS PRD compliance', () => {
     expect(DEFAULT_SETTINGS.schedule.full_cadence).toBe('weekly');
     expect(DEFAULT_SETTINGS.schedule.full_day_of_week).toBe(0);
     expect(DEFAULT_SETTINGS.schedule.full_time_of_day).toBe('03:00');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// resolvePluginDir (spec 003 T3.1): the one plugin-folder resolution
+// ---------------------------------------------------------------------------
+
+describe('resolvePluginDir', () => {
+  it('returns manifest.dir when Obsidian set it', () => {
+    const plugin = { manifest: { id: 'archivist', dir: '.obsidian/plugins/archivist-custom' }, app: { vault: { configDir: '.obsidian' } } };
+    expect(resolvePluginDir(plugin as never)).toBe('.obsidian/plugins/archivist-custom');
+  });
+
+  it('falls back to <configDir>/plugins/<id> without manifest.dir', () => {
+    const plugin = { manifest: { id: 'archivist' }, app: { vault: { configDir: '.my-obsidian' } } };
+    expect(resolvePluginDir(plugin as never)).toBe('.my-obsidian/plugins/archivist');
   });
 });

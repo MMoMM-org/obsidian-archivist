@@ -392,8 +392,30 @@ export const S = {
   FILE_VERSIONS_COL_PREVIEW: 'Preview',
   FILE_VERSIONS_EMPTY: 'No backed-up versions found for this file.',
   FILE_VERSIONS_NO_SELECTION: 'Select a version to preview.',
+  FILE_VERSIONS_PROGRESS: (checked: number, total: number): string =>
+    `Checked ${checked} of ${total} snapshot${total === 1 ? '' : 's'}…`,
+  // Show history command: persistent notice while versions are collected (spec 003, PRD F4.1).
+  HISTORY_COLLECTING: 'Collecting versions…',
+  FILE_VERSIONS_PARTIAL: (failed: number): string =>
+    `${failed} snapshot${failed === 1 ? '' : 's'} could not be read.`,
   FILE_VERSIONS_LIVE_LABEL: 'Live vault',
   FILE_VERSIONS_LIVE_MISSING: 'Not in live vault',
+
+  // ─── Local manifest cache (spec 003, PRD F6) ─────────────────────
+  MANIFEST_CACHE_CLEAR_LABEL: 'Local manifest cache',
+  MANIFEST_CACHE_CLEAR_DESC:
+    'Copies of backup manifests kept on this device so that "Restore…" opens quickly. Clearing removes no backups.',
+  MANIFEST_CACHE_CLEAR_BUTTON: 'Clear local manifest cache',
+  MANIFEST_CACHE_CLEAR_CONFIRM_TITLE: 'Clear local manifest cache?',
+  MANIFEST_CACHE_CLEAR_CONFIRM_BODY:
+    'This deletes the copies of backup manifests saved on this device. Your backups in Dropbox are not affected; the copies are downloaded again when needed.',
+  MANIFEST_CACHE_CLEAR_CONFIRM_OK: 'Clear',
+  MANIFEST_CACHE_CLEAR_CONFIRM_CANCEL: 'Cancel',
+  MANIFEST_CACHE_CLEARED: 'Local manifest cache cleared.',
+  // Names the folder (ManifestCacheWiring.MANIFEST_CACHE_FOLDER) for manual deletion (PRD F6.6).
+  // Count-neutral: a clear that fails as a whole reports `failed: 1` as "unknown".
+  MANIFEST_CACHE_CLEAR_PARTIAL:
+    'Some files in the manifest-cache folder could not be removed. Delete the manifest-cache folder in the Archivist plugin folder manually.',
 
   // ─── Multi-device coordination (F5) ──────────────────────────────
   DEVICE_NOT_DESIGNATED_TITLE: 'This device is not the designated backup device.',
@@ -482,6 +504,7 @@ export const S = {
   ALIASES_STORAGE_HARD_LIMIT: ['quota', 'space'],
   ALIASES_DRY_RUN: ['test', 'simulate'],
   ALIASES_DIAGNOSTIC_LOGGING: ['debug', 'log'],
+  ALIASES_MANIFEST_CACHE: ['reset', 'local data', 'troubleshoot'],
 
   // ─── Backup-now button ───────────────────────────────────────────
   BACKUP_NOW_BUTTON: 'Back up now',

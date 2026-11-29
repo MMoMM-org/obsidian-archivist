@@ -101,7 +101,7 @@ Three places, pick whichever is easiest:
    <https://github.com/MMoMM-org/obsidian-archivist/releases> includes
    `restore.mjs` as a release asset. Download it directly.
 2. **From your existing plugin install** — the script is bundled in
-   `<vault>/.obsidian/plugins/obsidian-archivist/scripts/restore.mjs`.
+   `<vault>/.obsidian/plugins/archivist/scripts/restore.mjs`.
 3. **From the source repo** —
    <https://github.com/MMoMM-org/obsidian-archivist/blob/main/scripts/restore.mjs>.
    It's a single file, copy-and-paste works.

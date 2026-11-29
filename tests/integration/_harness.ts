@@ -26,6 +26,9 @@ import { RetentionService } from '../../src/services/RetentionService';
 import { GCService } from '../../src/services/GCService';
 import { MaintenanceScheduler } from '../../src/services/MaintenanceScheduler';
 import { ManifestCache } from '../../src/services/ManifestCache';
+import { VaultIdentity } from '../../src/services/VaultIdentity';
+import { createManifestPersistence, runBackupWithCache } from '../../src/services/ManifestCacheWiring';
+import type { FakeDataAdapter } from '../fixtures/fake-data-adapter';
 import { testSetTimeoutFn, testClearTimeoutFn } from '../fixtures/fsm-timers';
 import { RestoreService } from '../../src/services/RestoreService';
 import { RestoreOperations } from '../../src/services/RestoreOperations';
@@ -151,6 +154,8 @@ export class InMemoryPluginStore {
     designated: false,
     device_label: '',
   };
+  /** Top-level `vault_id` of data.json (VaultIdentity reads and writes it). */
+  vaultId: string | null = null;
 
   // Plugin-data shim retained for tests that still poke at it directly.
   // device.json now lives in its own sidecar (see PluginStore module doc) so
@@ -178,6 +183,8 @@ export class InMemoryPluginStore {
   async saveQueue(q: EventQueueData): Promise<void> { this.queue = q; }
   async loadDevice(): Promise<typeof this.device> { return { ...this.device }; }
   async saveDevice(d: typeof this.device): Promise<void> { this.device = { ...d }; }
+  async loadVaultId(): Promise<string | null> { return this.vaultId; }
+  async saveVaultId(vaultId: string): Promise<void> { this.vaultId = vaultId; }
 }
 
 // ---------------------------------------------------------------------------
@@ -253,7 +260,17 @@ export interface FixtureConfig {
   };
   settings?: Partial<PluginSettings>;
   now?: () => number;
+  /**
+   * Gives the manifest cache a disk tier in MANIFEST_CACHE_DIR on this adapter,
+   * built like main.ts does (createManifestPersistence). Pass a fresh adapter
+   * per fixture; reuse one only to simulate a restart on the same device.
+   */
+  manifestDisk?: FakeDataAdapter;
+  /** Local vault_id in data.json at start; default none. Reuse it across fixtures to keep a restart's identity. */
+  vaultId?: string | null;
 }
+
+export const MANIFEST_CACHE_DIR = '.obsidian/plugins/archivist/manifest-cache';
 
 export interface Fixture {
   // Core services
@@ -267,6 +284,8 @@ export interface Fixture {
   maintenanceScheduler: MaintenanceScheduler;
   deviceCoordinator: DeviceCoordinator;
   snapshotIndexStore: SnapshotIndexStore;
+  /** Wired like main.ts: a vault_id write invalidates the manifest cache's index. Not given to BackupService. */
+  vaultIdentity: VaultIdentity;
   // Infra
   mockDropbox: MockDropboxClient;
   pluginStore: InMemoryPluginStore;
@@ -306,6 +325,8 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
       ...(config.settings?.advanced ?? {}),
     },
   });
+
+  pluginStore.vaultId = config.vaultId ?? null;
 
   const vault = new InMemoryVaultAdapter();
   for (const f of config.initialFiles ?? []) {
@@ -353,6 +374,18 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     deviceId: 'test-device',
   });
 
+  // Late-bound like main.ts: the cache is built after the services that invalidate it.
+  const cacheInvalidator: { invalidate: (() => void) | null } = { invalidate: null };
+
+  const vaultIdentity = new VaultIdentity({
+    pluginStore: pluginStore as unknown as ConstructorParameters<typeof VaultIdentity>[0]['pluginStore'],
+    dropbox: mockDropbox as unknown as ConstructorParameters<typeof VaultIdentity>[0]['dropbox'],
+    vaultPrefix,
+    vaultName,
+    logger,
+    onVaultIdChanged: () => cacheInvalidator.invalidate?.(),
+  });
+
   const retentionService = new RetentionService({
     dropbox: mockDropbox as unknown as Parameters<typeof RetentionService>[0]['dropbox'],
     pluginStore: pluginStore as unknown as Parameters<typeof RetentionService>[0]['pluginStore'],
@@ -362,6 +395,7 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     triggerGcSweep: () => {
       void gcService.sweep().catch(() => {});
     },
+    invalidateManifestCache: () => cacheInvalidator.invalidate?.(),
   });
 
   const maintenanceScheduler = new MaintenanceScheduler({
@@ -378,7 +412,16 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     dropbox: mockDropbox as unknown as Parameters<typeof ManifestCache>[0]['dropbox'],
     vaultPrefix,
     logger,
+    persistence: config.manifestDisk
+      ? createManifestPersistence({
+        plugin: pluginFolderOn(config.manifestDisk),
+        vaultPrefix,
+        loadVaultId: () => pluginStore.loadVaultId(),
+        logger,
+      })
+      : undefined,
   });
+  cacheInvalidator.invalidate = () => manifestCache.invalidateIndex();
 
   const restoreService = new RestoreService({
     loader: manifestCache,
@@ -445,6 +488,7 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     maintenanceScheduler,
     deviceCoordinator,
     snapshotIndexStore,
+    vaultIdentity,
     mockDropbox,
     pluginStore,
     vault,
@@ -484,17 +528,15 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     },
 
     async triggerFull() {
-      await backupService.runFull();
+      await runBackupWithCache(manifestCache, () => backupService.runFull(), logger);
       const now = Date.now();
       lastCommit.full = now;
       lastCommit.inc = null;
-      manifestCache.invalidate();
     },
 
     async triggerInc() {
-      await backupService.runIncremental();
+      await runBackupWithCache(manifestCache, () => backupService.runIncremental(), logger);
       lastCommit.inc = Date.now();
-      manifestCache.invalidate();
     },
 
     paths,
@@ -504,6 +546,14 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** The plugin slice createManifestPersistence reads; resolves to MANIFEST_CACHE_DIR. */
+function pluginFolderOn(adapter: FakeDataAdapter): Pick<Plugin, 'app' | 'manifest'> {
+  return {
+    app: { vault: { adapter, configDir: '.obsidian' } },
+    manifest: { id: 'archivist' },
+  } as unknown as Pick<Plugin, 'app' | 'manifest'>;
+}
 
 function emptyIndex(): LocalIndex {
   return {

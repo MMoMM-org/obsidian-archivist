@@ -59,6 +59,12 @@ export interface VaultIdentityDeps {
   generateId?: () => string;
   /** Injectable clock for the `claimed_at` timestamp. */
   now?: () => Date;
+  /**
+   * Called after every local vault_id write (generation, regeneration inside
+   * checkConsistency, adoption). main.ts late-binds it to the manifest cache's
+   * invalidateIndex(), so copies stamped with the old id are never reused.
+   */
+  onVaultIdChanged?: () => void;
 }
 
 export type ConsistencyCheck =
@@ -88,7 +94,7 @@ export class VaultIdentity {
     const existing = await this.deps.pluginStore.loadVaultId();
     if (existing) return existing;
     const fresh = (this.deps.generateId ?? generateUuidV4)();
-    await this.deps.pluginStore.saveVaultId(fresh);
+    await this.saveVaultId(fresh);
     this.deps.logger.info('vault_id_generated', { vault_id: shortVaultId(fresh) });
     return fresh;
   }
@@ -116,8 +122,14 @@ export class VaultIdentity {
         false,
       );
     }
-    await this.deps.pluginStore.saveVaultId(vaultId);
+    await this.saveVaultId(vaultId);
     this.deps.logger.info('vault_id_adopted', { vault_id: shortVaultId(vaultId) });
+  }
+
+  /** The only local vault_id write, so the change hook cannot be skipped. */
+  private async saveVaultId(vaultId: string): Promise<void> {
+    await this.deps.pluginStore.saveVaultId(vaultId);
+    this.deps.onVaultIdChanged?.();
   }
 
   /**

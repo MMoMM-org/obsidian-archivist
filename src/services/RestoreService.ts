@@ -7,9 +7,9 @@
 //   - materializeVaultStateAt(id): pure chain merge per the SDD example.
 //     Walks target → nearest Full ancestor, replays oldest→newest, applies
 //     renames → files → deletes in that order (SDD walkthrough).
-//   - listVersionsForPath: implements Algorithm 3 (revised ROB-004) with
-//     alias lifetimes so path-reuse after rename does not contaminate
-//     history (SDD §Algorithm 3 example).
+//   - listVersionsForPath: implements Algorithm 3 (revised ROB-004) by
+//     walking the chain with VersionWalker (alias lifetimes so path-reuse
+//     after rename does not contaminate history), then sorting by created_at.
 //   - Manifest loading is delegated to an injected ManifestLoader. Live
 //     production will wire it to DropboxClient.downloadJson; tests use an
 //     in-memory fixture chain.
@@ -19,6 +19,7 @@ import type { FileEntry, SnapshotManifest } from '../model/Manifest';
 import type { Logger } from '../infra/Logger';
 import { sha256hex } from '../infra/Hasher';
 import { contentPath } from '../util/paths';
+import { VersionWalker } from './VersionWalker';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -174,78 +175,16 @@ export class RestoreService {
 
   /**
    * Rename-aware version history for a single path, implementing Algorithm 3
-   * (revised for ROB-004). Walks newest→oldest; tracks alias lifetimes so a
-   * path that was reused after a rename-out does NOT contaminate history.
+   * (revised for ROB-004) via VersionWalker. Path reuse after a rename-out
+   * does NOT contaminate history.
    *
    * The caller provides the manifest chain in newest→oldest order (typically
    * the output of a snapshot-index walk). This function is pure over that
    * chain — cache concerns live in the caller.
    */
   listVersionsForPath(currentPath: string, manifests: SnapshotManifest[]): VersionEntry[] {
-    if (manifests.length === 0) return [];
-
-    // Chronological ordering by manifest position. manifests[0] is newest.
-    // An alias's liveSinceIndex is the OLDEST position (highest index) where
-    // it's still valid. We collect versions at positions ≤ liveSinceIndex.
-    //
-    // The currentPath alias has liveSinceIndex = manifests.length - 1 (the
-    // oldest manifest — it's valid everywhere by default until a rename-out
-    // event narrows its window).
-    //
-    // When we reverse-apply a rename `from → to` at position i, the alias
-    // `to` stops being valid at positions > i (manifests older than i), and
-    // the alias `from` takes over starting at i+1 (one-older than i). This
-    // matches the SDD's "liveSince = m.parent_id" conceptually but is easier
-    // to reason about by position.
-    const aliases = new Map<string, { liveSinceIndex: number; renamedAtIso: string | null }>();
-    aliases.set(currentPath, { liveSinceIndex: manifests.length - 1, renamedAtIso: null });
-
-    const versions: VersionEntry[] = [];
-
-    for (let i = 0; i < manifests.length; i++) {
-      const m = manifests[i];
-
-      // Step A: reverse-apply renames. Iterate in reverse to respect
-      // multi-rename-in-one-manifest ordering (the SDD says "REVERSED").
-      for (let r = m.renames.length - 1; r >= 0; r--) {
-        const { from, to } = m.renames[r];
-        const toInfo = aliases.get(to);
-        const fromInfo = aliases.get(from);
-        if (toInfo !== undefined && fromInfo === undefined) {
-          // SDD case: `B` (to) came from `A` (from). Extend alias back under
-          // the old name for older manifests; narrow `to`'s lifetime so it's
-          // only valid at positions 0..i.
-          aliases.set(from, { liveSinceIndex: manifests.length - 1, renamedAtIso: m.created_at });
-          aliases.set(to, { ...toInfo, liveSinceIndex: i });
-        } else if (fromInfo !== undefined && toInfo === undefined) {
-          // Path-reuse case (ROB-004 guard). Our tracked alias is `from`, but
-          // this rename says "prior to m, the file named `from` was renamed
-          // away to `to` — so our tracked file must be a NEW lineage that
-          // started AFTER m". Terminate the alias at position i so older
-          // manifests' same-named entries (belonging to the old lineage) are
-          // not collected into this file's history.
-          aliases.set(from, { ...fromInfo, liveSinceIndex: i });
-        }
-        // Both present → corruption or complex rename; the SDD says skip+warn.
-      }
-
-      // Step B: collect a version for each alias that's live at position i.
-      for (const [alias, info] of aliases) {
-        if (i > info.liveSinceIndex) continue; // alias already expired for older manifests
-        const entry = m.files[alias];
-        if (!entry) continue;
-        versions.push({
-          snapshot_id: m.id,
-          path: alias,
-          hash: entry.hash,
-          size: entry.size,
-          created_at: m.created_at,
-          currentPath,
-          priorPath: alias === currentPath ? null : alias,
-          renamedAt: alias === currentPath ? null : info.renamedAtIso,
-        });
-      }
-    }
+    const walker = new VersionWalker(currentPath);
+    const versions = manifests.flatMap((m) => walker.add(m));
 
     // Sort newest-first by created_at. Stable + deterministic.
     versions.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));

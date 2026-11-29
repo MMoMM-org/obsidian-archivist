@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { App } from '../fixtures/obsidian-mock';
+import { App, WorkspaceLeaf } from '../fixtures/obsidian-mock';
 // 'obsidian' is aliased to tests/fixtures/obsidian-mock.ts in vitest.config.ts
 // so src/main.ts receives the mock when imported here.
 import ArchivistPlugin from '../../src/main';
+import { FILE_VERSIONS_VIEW_TYPE } from '../../src/ui/FileVersionsView';
+import { OAuthConnectFlow } from '../../src/ui/OAuthConnectFlow';
 
 describe('ArchivistPlugin lifecycle', () => {
   let app: App;
@@ -61,6 +63,63 @@ describe('ArchivistPlugin lifecycle', () => {
     const totalAfter = [...app.workspace._listeners.values()]
       .reduce((n, s) => n + s.size, 0);
     expect(totalAfter).toBe(0);
+  });
+
+  it('the File versions view gets the plugin-wide HistoryLoader (spec 003 T3.1)', async () => {
+    const register = vi.spyOn(plugin, 'registerView');
+    await plugin.onload();
+
+    const creator = register.mock.calls.find(([type]) => type === FILE_VERSIONS_VIEW_TYPE)?.[1] as
+      | ((leaf: WorkspaceLeaf) => { deps: { historyLoader?: unknown } })
+      | undefined;
+    const view = creator?.(new WorkspaceLeaf());
+
+    expect(plugin._historyLoader).not.toBeNull();
+    expect(view?.deps.historyLoader).toBe(plugin._historyLoader);
+  });
+
+  describe('archivist-oauth callback and the manifest cache (ADR-9)', () => {
+    const SECRET_ID = 'archivist-dropbox-tokens';
+    const storedTokens = (email: string) => JSON.stringify({
+      schema_version: 1,
+      access_token: 'old-access',
+      refresh_token: 'old-refresh',
+      access_token_expires_at: '2026-01-01T00:00:00.000Z',
+      dropbox_account_email: email,
+    });
+
+    async function reauthenticateAs(newEmail: string) {
+      await plugin.onload();
+      const cache = plugin._manifestCache;
+      if (cache === null) throw new Error('onload did not wire the manifest cache');
+      const clearAll = vi.spyOn(cache, 'clearAll').mockResolvedValue({ failed: 0 });
+      vi.spyOn(OAuthConnectFlow.prototype, 'handleCallback').mockImplementation(async () => {
+        // The real callback overwrites the stored tokens with an empty email.
+        app.secretStorage.setSecret(SECRET_ID, storedTokens(''));
+        return { access_token: 'new', refresh_token: 'new-r', access_token_expires_at: '2027-01-01T00:00:00.000Z', dropbox_account_email: '' };
+      });
+      vi.spyOn(OAuthConnectFlow.prototype, 'fetchAccountEmail').mockResolvedValue(newEmail);
+      await plugin._protocolHandlers.get('archivist-oauth')?.({ action: 'archivist-oauth', code: 'c', state: 's' });
+      return clearAll;
+    }
+
+    beforeEach(() => {
+      app.secretStorage.setSecret(SECRET_ID, storedTokens('old@example.com'));
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('clears the cache when the new tokens belong to a different account', async () => {
+      const clearAll = await reauthenticateAs('new@example.com');
+      expect(clearAll).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the cache when the same account re-authenticates', async () => {
+      const clearAll = await reauthenticateAs('OLD@example.com');
+      expect(clearAll).not.toHaveBeenCalled();
+    });
   });
 
   it('loadSettings returns empty object when data.json is absent', async () => {

@@ -2,16 +2,17 @@
 
 <!-- reconciled 2026-11-27 (#68) — replaces the 2026-04-23..28 snapshot -->
 
-## Current state (2026-11-28)
+## Current state (2026-11-29)
 
 - Latest release **0.14.6**, listed in the official community plugin registry.
 - Open issues: **#73** (README screenshots — needs the user to capture them), plus the deferred items below. Priority labels: `P0-must` / `P1-should` / `P2-could`.
+- **In progress:** #134 / spec 003 (persistent local manifest cache, `<pluginDir>/manifest-cache/`) on `feat/134-persistent-manifest-cache`. Phases 1–3 done; phase 4: docs (PRIVACY.md "Local data", troubleshooting events) + e2e tests (`tests/integration/manifest-cache-e2e*.test.ts`).
 
 ## Still-open deferred review items
 
 From the 2026-04-27 review, filed as issues on 2026-11-27:
 
-- **P1** #134 FileVersionsView manifest cache thrashes above 50 snapshots (M7)
+- **P1** #134 FileVersionsView manifest cache thrashes above 50 snapshots (M7) — being fixed by spec 003, see "In progress"
 
 ## Done (history)
 

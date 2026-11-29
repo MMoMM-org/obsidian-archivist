@@ -70,7 +70,10 @@ connection: disable Archivist in Obsidian, remove it from BRAT's Beta
 Plugin List (decline if BRAT offers to delete the plugin files — your
 `data.json`, `index.json`, etc. live there), then install Archivist
 from Community Plugins. The plugin ID is identical in both channels,
-so all local data and SecretStorage tokens survive the switch.
+so all local data and SecretStorage tokens survive the switch. The
+`manifest-cache/` folder in the plugin folder is safe to delete: it
+holds only copies of backup manifests, which Archivist downloads again when
+needed (see [PRIVACY.md → Local data](../PRIVACY.md#local-data)).
 
 ## Verify the installation
 

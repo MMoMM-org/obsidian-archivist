@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildDiagnosticsReport,
   chainDepthFromIndex,
+  manifestCacheDiagnostics,
   renderDiagnosticsContent,
   type DiagnosticsInput,
 } from '../../src/ui/DiagnosticsModal';
@@ -11,6 +12,7 @@ import type { ModalHandle } from '../../src/ui/ConfirmRestoreModal';
 import type { SnapshotIndexEntry } from '../../src/model/SnapshotIndex';
 import { DEFAULT_SETTINGS } from '../../src/model/Settings';
 import { S } from '../../src/ui/strings';
+import type { ManifestCacheStats } from '../../src/services/ManifestCache';
 
 function entry(id: string, type: 'full' | 'inc', parent: string | null, hashes = 0): SnapshotIndexEntry {
   return {
@@ -31,6 +33,16 @@ const chain = [
   entry('inc3', 'inc', 'inc2', 1),
 ];
 
+const cacheStats: ManifestCacheStats = {
+  memoryEntries: 12,
+  memoryWeight: 4_321,
+  memoryBudget: 150_000,
+  fromMemory: 30,
+  fromDisk: 7,
+  fromDropbox: 5,
+  rejected: 2,
+};
+
 function makeInput(overrides: Partial<DiagnosticsInput> = {}): DiagnosticsInput {
   return {
     generatedAt: Date.UTC(2026, 10, 27, 14, 0),
@@ -43,7 +55,7 @@ function makeInput(overrides: Partial<DiagnosticsInput> = {}): DiagnosticsInput 
     skippedCycleAt: null,
     lastError: null,
     snapshots: chain,
-    manifestCache: { cached: 12, max: 50, hits: 30, misses: 12 },
+    manifestCache: { ...cacheStats, disk: { count: 264, bytes: 3 * 1_024 * 1_024 } },
     progress: null,
     settings: DEFAULT_SETTINGS,
     ...overrides,
@@ -82,7 +94,7 @@ describe('buildDiagnosticsReport', () => {
     expect(report).toContain('catch-up pending: no');
     expect(report).toContain('snapshots: 4 (full 1, inc 3)');
     expect(report).toContain('blob hash references in index: 8');
-    expect(report).toContain('manifest cache: 12/50 cached, 30 hits, 12 misses');
+    expect(report).toContain('manifest cache on device: 264 saved, 3.0 MB');
     expect(report).toContain('running backup: none');
     expect(report).toContain('last error: none');
   });
@@ -100,6 +112,58 @@ describe('buildDiagnosticsReport', () => {
     }));
     expect(report).toContain('running backup: full, uploading 500/6041, started 2026-11-27T12:00:00.000Z');
     expect(report).toContain('last error: NETWORK (inc, 2026-11-27T11:00:00.000Z)');
+  });
+});
+
+describe('manifest cache lines', () => {
+  it('reports memory entries, weight and budget', () => {
+    expect(buildDiagnosticsReport(makeInput())).toContain('manifest cache in memory: 12 entries, weight 4321/150000');
+  });
+
+  it('reports the session sources and rejected copies', () => {
+    expect(buildDiagnosticsReport(makeInput())).toContain(
+      'manifest requests this session: 30 from memory, 7 from device, 5 from Dropbox, 2 rejected copies',
+    );
+  });
+
+  it('formats the device size with formatBytes', () => {
+    const report = buildDiagnosticsReport(makeInput({ manifestCache: { ...cacheStats, disk: { count: 3, bytes: 900 } } }));
+    expect(report).toContain('manifest cache on device: 3 saved, 900 B');
+  });
+
+  it('says "not available" without a disk tier', () => {
+    const report = buildDiagnosticsReport(makeInput({ manifestCache: { ...cacheStats, disk: null } }));
+    expect(report).toContain('manifest cache on device: not available');
+  });
+
+  it('contains metadata only: counts, sizes and budget, no ids or paths', () => {
+    const sentinel = 'SENTINEL-2026-11-27T10-00-00Z';
+    const report = buildDiagnosticsReport(makeInput({
+      lastFull: { id: sentinel, commitAt: null },
+      snapshots: [entry(sentinel, 'full', null, 1)],
+    }));
+    const cacheLines = report.split('\n').filter((l) => l.startsWith('manifest '));
+    expect(cacheLines).toHaveLength(3);
+    for (const line of cacheLines) {
+      expect(line).not.toContain(sentinel);
+      expect(line).toMatch(/^manifest [a-z ]+: [\w ,./]+$/);
+      expect(line).not.toMatch(/\.json|\.md|manifest-cache/);
+    }
+  });
+});
+
+describe('manifestCacheDiagnostics', () => {
+  it('merges the cache stats with the disk stats', () => {
+    expect(manifestCacheDiagnostics(cacheStats, { count: 4, bytes: 10 })).toEqual({ ...cacheStats, disk: { count: 4, bytes: 10 } });
+  });
+
+  it('keeps a missing disk tier as null', () => {
+    expect(manifestCacheDiagnostics(cacheStats, null).disk).toBeNull();
+  });
+
+  it('copies only the known stat fields', () => {
+    const noisy: ManifestCacheStats = Object.assign({ lastPath: 'Secret/Note.md' }, cacheStats);
+    expect(JSON.stringify(manifestCacheDiagnostics(noisy, null))).not.toContain('Secret');
   });
 });
 

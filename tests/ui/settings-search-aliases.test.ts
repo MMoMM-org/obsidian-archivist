@@ -28,6 +28,7 @@ const F8_TABLE: Record<string, string[]> = {
   'retention.storage_hard_limit_gb': ['quota', 'space'],
   'advanced.dry_run_mode': ['test', 'simulate'],
   'advanced.diagnostic_logging': ['debug', 'log'],
+  'actionRow:Local manifest cache': ['reset', 'local data', 'troubleshoot'],
 };
 
 const ACCOUNT_STATES: Array<[string, string | null]> = [
@@ -59,6 +60,7 @@ function stubContext(email: string | null): SettingsContext {
     getRetentionProfile: () => ({ vault_bytes: 0, avg_edits_per_day: 0 }),
     estimateRetention: () => ({ snapshots: 0, gb: 0 }),
     confirm: async () => true,
+    manifestCache: { clear: async () => {} },
   };
 }
 

@@ -54,6 +54,7 @@ function makeCtx(opts: StubOpts = {}): {
       return opts.estimateResult ?? { snapshots: 123, gb: 4.56 };
     },
     confirm: async () => true,
+    manifestCache: { clear: async () => {} },
   };
 
   return {
