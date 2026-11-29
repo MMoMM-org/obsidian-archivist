@@ -408,7 +408,7 @@ export interface ManifestDiskStoreDeps {
 
 export class ManifestDiskStore {
   /** Compare meta.json with `identity`; on mismatch or missing/corrupt meta: clear folder, write new meta. Idempotent per identity.
-   *  Throws if the folder cannot be fully cleared or the stamp cannot be written (the cache then disables its disk tier). */
+   *  Throws if the folder cannot be fully cleared (ArchivistError MANIFEST_CACHE_CLEAR_INCOMPLETE) or the stamp cannot be written (the cache then disables its disk tier). */
   ensureIdentity(identity: CacheIdentity): Promise<'kept' | 'reset'>;
   /** Raw text of <id>.json, or null when absent, unreadable, not a regular file, larger than 32 MB,
    *  or not read within 3 s. */
@@ -422,7 +422,7 @@ export class ManifestDiskStore {
   /** Snapshot ids present on disk. */
   listIds(): Promise<string[]>;
   /** Queued. Delete every file in the folder (manifests first, meta.json last), keep the folder and write a fresh
-   *  meta.json for `identity`. Returns how many files could not be removed. */
+   *  meta.json for `identity`. Returns how many files could not be removed, plus 1 each for an unlistable folder or an unwritable stamp; any value > 0 is a partial clear. */
   clear(identity: CacheIdentity): Promise<{ failed: number }>;
   /** Count and total bytes of manifest files (stat per file; diagnostics only). */
   stats(): Promise<{ count: number; bytes: number }>;
@@ -934,6 +934,7 @@ stateDiagram-v2
     - `manifest_cache_rejected {id, reason}`;
     - `manifest_cache_evicted {count, reason}`;
     - `manifest_cache_write_failed {id, code}`;
+    - `manifest_cache_remove_failed {id, code}` (a non-ENOENT removal error; added during T1.2);
     - `manifest_cache_identity_reset {}`;
     - `manifest_cache_cleared {failed}`;
     - `manifest_cache_disabled {code}`;

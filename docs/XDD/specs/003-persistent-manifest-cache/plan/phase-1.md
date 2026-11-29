@@ -1,6 +1,6 @@
 ---
 title: "Phase 1: Building blocks"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 1
 ---
@@ -46,7 +46,7 @@ Establishes the shared test adapter, the local manifest store and the incrementa
   5. Success:
      - [ ] One shared fake with documented, probe-confirmed semantics `[ref: SDD/Implementation Gotchas]`
 
-- [ ] **T1.2 ManifestDiskStore** `[activity: backend-infra]`
+- [x] **T1.2 ManifestDiskStore** `[activity: backend-infra]`
 
   1. Prime: `[ref: SDD/Interface Specifications; ManifestDiskStore]` `[ref: SDD/Error Handling]` `[ref: SDD/ADR-8]`
   2. Test (`tests/infra/manifest-disk-store.test.ts`, on the T1.1 fake):
@@ -81,11 +81,11 @@ Establishes the shared test adapter, the local manifest store and the incrementa
      - Add the shared `errCode(err: unknown): string` helper in `src/util/errCode.ts`.
   4. Validate: unit tests; lint; `npm run typecheck`; file ≤ 300 lines
   5. Success:
-     - [ ] Ids outside the pattern never become paths `[ref: SDD/ADR-8]`
-     - [ ] Identity stamp guards against mixing vaults `[ref: PRD/F5.4]` `[ref: PRD/F5.5]`
-     - [ ] Write failures never surface as errors `[ref: PRD/F1.4]`
-     - [ ] Clear reports partial failure and leaves a usable folder `[ref: PRD/F6.6]` `[ref: PRD/F6.3]`
-     - [ ] Size and count for diagnostics `[ref: PRD/F7.1]`
+     - [x] Ids outside the pattern never become paths `[ref: SDD/ADR-8]`
+     - [x] Identity stamp guards against mixing vaults `[ref: PRD/F5.4]` `[ref: PRD/F5.5]`
+     - [x] Write failures never surface as errors `[ref: PRD/F1.4]`
+     - [x] Clear reports partial failure and leaves a usable folder `[ref: PRD/F6.6]` `[ref: PRD/F6.3]`
+     - [x] Size and count for diagnostics `[ref: PRD/F7.1]`
 
 - [x] **T1.3 VersionWalker with frozen oracle** `[activity: domain-modeling]` `[parallel: true]`
 
@@ -107,9 +107,9 @@ Establishes the shared test adapter, the local manifest store and the incrementa
      - `RestoreService.listVersionsForPath` walks with `VersionWalker`, then applies the existing final sort.
   4. Validate: new tests and all existing `listVersionsForPath`/rename tests pass unchanged; lint; typecheck
   5. Success:
-     - [ ] Rename attribution identical to today `[ref: PRD/F3.8]` `[ref: SDD/Acceptance Criteria; Feature 3]`
-     - [ ] Single implementation of the rename walk `[ref: SDD/ADR-5]`
+     - [x] Rename attribution identical to today `[ref: PRD/F3.8]` `[ref: SDD/Acceptance Criteria; Feature 3]`
+     - [x] Single implementation of the rename walk `[ref: SDD/ADR-5]`
 
-- [ ] **T1.4 Phase Validation** `[activity: validate]`
+- [x] **T1.4 Phase Validation** `[activity: validate]`
 
   - Run `npm test`, `npm run lint`, `npm run typecheck`. Confirm that the only production changes are `ManifestDiskStore.ts`, `VersionWalker.ts`, `errCode.ts`, the `SNAPSHOT_ID_RE` export, and `RestoreService.listVersionsForPath`. Commit per task. `[ref: SDD/Acceptance Criteria; Features 1, 5]` `[ref: SDD/ADR-8]`
