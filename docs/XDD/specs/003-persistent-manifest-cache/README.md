@@ -15,7 +15,7 @@
 | Document | Status | Notes |
 |----------|--------|-------|
 | requirements.md | completed | 8 features, 37 acceptance criteria; approved 2026-11-29 |
-| solution.md | in_progress | |
+| solution.md | completed | 7 ADRs confirmed; 31 EARS criteria mapped to PRD features 1–8 |
 | plan/ | pending | |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
@@ -36,6 +36,7 @@
 | 2026-11-29 | Add a "Local data" section to PRIVACY.md | Cached manifests hold deleted paths, renames and device ids for the whole retention window; PRIVACY.md documents no local data today. |
 | 2026-11-29 | Out of scope, filed separately: Backup Browser refresh does not reload the index; same-minute snapshot id collision | User: separate issues (#163, #164). Spec 003 only protects itself by checking each local manifest against its index entry. |
 | 2026-11-29 | PRD approved, continue to SDD | User approval. |
+| 2026-11-29 | SDD ADR-1–7 confirmed | DiskStore + one file per snapshot with identity stamp; direct write + strict read check; invalidate drops only the index + reconcile; ordered window 8 + VersionWalker; weighted LRU 50k entries; show history opens modal on completion. |
 | 2026-11-29 | Reset only via a settings button (Advanced, with confirm), no command | User choice. Diagnostics shows count and size. |
 
 ## Context
