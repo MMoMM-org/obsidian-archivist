@@ -22,4 +22,3 @@
 <!-- 2026-11-29 -->
 - **`src` has no `noUncheckedIndexedAccess`** — `arr[i]!` or `arr[i] as T` in `src/` fails lint (`no-unnecessary-type-assertion`). → Write plain `arr[i]` in src; the `!` is only needed in tests.
 - **Multi-day integration tests: fake only `Date`** — `vi.useFakeTimers({ toFake: ['Date'] })` + `vi.setSystemTime` per step drives real harness backups. → Snapshot ids are minute-granular; advance ≥1 min between backups or ids collide.
-- **`git push -u` fails in the sandbox (can't write `.git/config`)** — push without `-u`. → Open the PR with `gh pr create --head <branch>`.
