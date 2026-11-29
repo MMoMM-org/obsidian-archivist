@@ -5,9 +5,9 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-11-29 |
-| **Current Phase** | SDD |
-| **Decomposition tier** | {{DECOMPOSITION_TIER}} |
-| **Model tier** | {{MODEL_TIER}} |
+| **Current Phase** | Ready |
+| **Decomposition tier** | Incremental |
+| **Model tier** | hard |
 | **Last Updated** | 2026-11-29 |
 
 ## Documents
@@ -16,7 +16,7 @@
 |----------|--------|-------|
 | requirements.md | completed | 8 features, 37 acceptance criteria; approved 2026-11-29 |
 | solution.md | completed | 7 ADRs confirmed; 33 EARS criteria mapped to PRD features 1–8 |
-| plan/ | pending | |
+| plan/ | completed | 4 phases, 16 tasks (4 parallel: T1.1, T1.2, T4.1, T4.2) |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
 
@@ -37,6 +37,10 @@
 | 2026-11-29 | Out of scope, filed separately: Backup Browser refresh does not reload the index; same-minute snapshot id collision | User: separate issues (#163, #164). Spec 003 only protects itself by checking each local manifest against its index entry. |
 | 2026-11-29 | PRD approved, continue to SDD | User approval. |
 | 2026-11-29 | SDD ADR-1–7 confirmed | DiskStore + one file per snapshot with identity stamp; direct write + strict read check; invalidate drops only the index + reconcile; ordered window 8 + VersionWalker; weighted LRU 50k entries; show history opens modal on completion. |
+| 2026-11-29 | Decomposition tier: Incremental | Classifier recommended Incremental (3 new components: ManifestDiskStore, VersionWalker, HistoryLoader; 6 must-have features; 37 acceptance criteria; no parallel markers). Accepted. |
+| 2026-11-29 | Model tier: hard | Classifier recommended hard (adr_count=7; novel_pattern=true; high_risks=1). Accepted. |
+| 2026-11-29 | Plan written; parallel markers on T1.1, T1.2, T4.1, T4.2 | The classifier saw no parallel markers in the SDD; the plan added them where tasks touch disjoint files. Phase 3 runs sequentially (shared main.ts / strings.ts). |
+| 2026-11-29 | Validation (3 perspectives) — all findings fixed | 1 FAIL fixed: reconciliation now also drops pruned ids from memory (a pruned parent was still servable from memory). WARNs fixed: store-owned write epoch for clear vs write; HistoryLoader order exception for #164; T2.2 migrates all invalidate() call sites incl. integration tests; failure-case tests for every disk operation (L1); log `code` rule (no Error objects); historyProgress.ts extraction, FileVersionsView ≤ 571 lines; ~50 ms sync-step budget with parse_ms_max; F5.5 copied folder = same vault; button label; memoryBudgetWeight; optional SettingsContext field; PRD wording made numeric. Ambiguity score 24/100 before fixes. |
 | 2026-11-29 | Reset only via a settings button (Advanced, with confirm), no command | User choice. Diagnostics shows count and size. |
 
 ## Context

@@ -101,12 +101,12 @@ Manifests never change once written, so each one only needs to be downloaded onc
 2. **Consideration:** They can dig through Dropbox by hand, or use Archivist's "Restore…" in the file menu. Speed and certainty matter most.
 3. **Adoption:** They pick "Restore…" on the note.
 4. **Usage:** The File versions view opens. Within a few seconds the newest versions appear, and the newest is already selected and previewed. A progress line shows how many snapshots have been checked. Older versions keep appearing below without moving the user's selection or focus. The user selects a version, compares, and restores.
-5. **Retention:** The next "Restore…", in the same session or after a restart, is nearly instant. The user trusts the safety net.
+5. **Retention:** The next "Restore…", in the same session or after a restart, completes within 3 seconds. The user trusts the safety net.
 
 ### Secondary User Journeys
 
 #### Show history from the command palette
-The user runs "Show history" on the active note. A loading notice appears at once. The history modal opens as soon as the versions are collected; with the saved manifests that takes moments, not a minute.
+The user runs "Show history" on the active note. A loading notice appears at once. The history modal opens as soon as the versions are collected; with the saved manifests that takes a few seconds at most, not a minute.
 
 #### Restore on the second device
 The user opens "Restore…" on a device that is not designated. The list only contains snapshots that still exist on Dropbox, according to the snapshot list that device last loaded. Manifests of snapshots that no longer exist are dropped from the local copy, not shown.
@@ -140,10 +140,10 @@ A saved manifest is damaged (for example Obsidian closed mid-write), or it does 
 #### Feature 3: Version list grows while loading, newest first
 - **User Story:** As the restorer, I want to see the newest versions within seconds and watch the list grow, so that I know the plugin is working and can often act before loading finishes.
 - **Acceptance Criteria:**
-  - [ ] Given no manifest is saved yet (first use), When the user opens "Restore…", Then the first versions are listed within 5 seconds and the newest version is selected and previewed.
+  - [ ] Given no manifest is saved yet (first use) and the note exists in the newest snapshots, When the user opens "Restore…", Then the first versions are listed within 5 seconds and the newest version is selected and previewed (verified in the live check on the baseline vault).
   - [ ] Given the list is still loading, When more versions arrive, Then they are added below the existing rows. The user's current selection, keyboard focus and scroll position do not change.
   - [ ] Given the list is still loading, When the user moves through the rows with the arrow keys, Then navigation reaches every row shown so far, including rows added after the list first appeared.
-  - [ ] Given the list is loading, When snapshots are checked, Then a progress line shows how many snapshots have been checked out of how many, and it is announced to screen readers at a calm pace, not on every snapshot.
+  - [ ] Given the list is loading, When snapshots are checked, Then a progress line shows how many snapshots have been checked out of how many, updated and announced to screen readers at most once per second.
   - [ ] Given loading is still running, When no version of the note has been found yet, Then the view shows the progress line, not "No versions".
   - [ ] Given the note appears in no snapshot, When loading finishes, Then the view shows "No versions".
   - [ ] Given some manifests could not be read, When loading finishes, Then the view says how many snapshots could not be read, and the versions from the others are shown.
@@ -153,7 +153,7 @@ A saved manifest is damaged (for example Obsidian closed mid-write), or it does 
 #### Feature 4: Show history reports progress and opens promptly
 - **User Story:** As the restorer, I want the "Show history" command to show that it is working, so that I do not run it twice or assume it failed.
 - **Acceptance Criteria:**
-  - [ ] Given the user runs "Show history", When collecting versions takes longer than a moment, Then a notice says that versions are being collected.
+  - [ ] Given the user runs "Show history", When collecting versions takes longer than half a second, Then a notice says that versions are being collected.
   - [ ] Given the manifests are saved on the device, When the user runs "Show history", Then the modal opens without downloading any manifest.
   - [ ] Given "Show history" is collecting versions, When collecting fails, Then the notice is replaced by an error message and no empty modal opens.
 
@@ -161,10 +161,10 @@ A saved manifest is damaged (for example Obsidian closed mid-write), or it does 
 - **User Story:** As the multi-device user, I want the version list to reflect what is actually on Dropbox, so that I never pick a version that no longer exists or belongs to another vault.
 - **Acceptance Criteria:**
   - [ ] Given a snapshot is no longer in the vault's snapshot list (for example pruned by retention), When the history is loaded, Then that snapshot is not shown and its saved manifest is deleted from the device.
-  - [ ] Given a saved manifest does not match the snapshot listed under the same name (creation time, type, parent), When it is needed, Then it is ignored, downloaded again and replaced.
+  - [ ] Given a saved manifest does not match the snapshot listed under the same name (creation time, type, parent), When it is needed, Then it is ignored, downloaded again and replaced. If the downloaded manifest does not match its listing either (a same-minute name clash, #164), it is used for this load but not saved, so it is downloaded again on each open.
   - [ ] Given a saved manifest is damaged or incomplete, When it is read, Then it is ignored, downloaded again and replaced, without an error shown to the user.
   - [ ] Given the plugin is now connected to a different Dropbox vault (other vault prefix or vault identity, for example after adoption), When the history is loaded, Then no manifest saved for the previous vault is used, and those saved manifests are deleted.
-  - [ ] Given a plugin folder was copied from another vault, When the history is loaded, Then manifests saved for that other vault are not used.
+  - [ ] Given a plugin folder was copied from another vault together with its settings, When the history is loaded, Then saved manifests are used only if the copied settings point at the same Dropbox vault (same vault prefix and identity), and are discarded otherwise.
 
 #### Feature 6: Clear the saved manifests from settings
 - **User Story:** As the maintainer, I want a button to delete the saved manifests, so that I can reclaim space or rule out the local copy when troubleshooting.
@@ -173,7 +173,7 @@ A saved manifest is damaged (for example Obsidian closed mid-write), or it does 
   - [ ] Given the settings are open, When the user clicks the button, Then a confirmation dialog appears with Cancel as the default action.
   - [ ] Given the confirmation dialog is open, When the user confirms, Then all saved manifests of this device are deleted, the in-memory copies are dropped, and a notice confirms it.
   - [ ] Given the confirmation dialog is open, When the user cancels, Then nothing is deleted.
-  - [ ] Given a version list is loading, When the cache is cleared, Then that load still completes or is restarted cleanly. It does not show an error or a half-empty list.
+  - [ ] Given a version list is loading, When the cache is cleared, Then that load completes, downloading what it still needs, without an error or a half-empty list.
   - [ ] Given the user confirmed, When deletion of some files fails, Then the notice says the cache could not be fully cleared.
 
 ### Should Have Features
