@@ -81,6 +81,8 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
      - [ ] Adoption cannot reuse another vault's copies `[ref: PRD/F5.4]`
      - [ ] Disconnect clears the cache `[ref: PRD/F6.7]`
 
+  - **Carried over from phase 2 validation:** `applyCommittedSnapshot` persists its seed without waiting for the identity check, so on the very first commit (no `meta.json`) the seed is wasted by the first reset. Either gate the persist on `disk.ready()` here, or accept it with a comment.
+
 - [ ] **T3.2 Progressive File versions view** `[activity: frontend-ui]`
 
   1. Prime: `[ref: SDD/User Interface & UX]` `[ref: SDD/Runtime View; Primary Flow]`; `src/ui/FileVersionsView.ts` l.235-463; `tests/ui/file-versions-view.test.ts` (setup l.113-125, ~20 tests mocking `listVersionsForPath`)
@@ -142,6 +144,8 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
      - [ ] Progress notice during long collection `[ref: PRD/F4.1]`
      - [ ] Warm cache opens without downloads `[ref: PRD/F4.2]` (end to end in T4.2)
      - [ ] Errors replace the notice, no empty modal `[ref: PRD/F4.3]`
+
+  - **Carried over from phase 2 validation:** `ManifestFetch` throws a `PathError` whose message embeds the parse error text, which can quote vault paths. The show-history and view catch paths must log by `errCode` only, never `message`.
 
 - [ ] **T3.4 Clear button in Settings → Advanced** `[activity: frontend-ui]`
 

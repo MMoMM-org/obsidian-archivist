@@ -1,6 +1,6 @@
 ---
 title: "Phase 2: Tiered cache and history loader"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 2
 ---
@@ -72,10 +72,10 @@ Turns `ManifestCache` into a three-tier, self-validating cache with a safe lifec
      - if the file would exceed 400 lines, extract the LRU into `src/services/WeightedLru.ts` (pure, own tests, why-comment header).
   4. Validate: unit tests; lint; typecheck
   5. Success:
-     - [ ] Saved manifests reused across restarts `[ref: PRD/F1.1]` `[ref: PRD/F1.2]`
-     - [ ] One download per id under concurrent callers `[ref: PRD/F2.2]`
-     - [ ] Memory bounded, overflow read from disk `[ref: PRD/F2.4]`
-     - [ ] Damaged, tampered or mismatched copies replaced silently `[ref: PRD/F5.2]` `[ref: PRD/F5.3]`
+     - [x] Saved manifests reused across restarts `[ref: PRD/F1.1]` `[ref: PRD/F1.2]`
+     - [x] One download per id under concurrent callers `[ref: PRD/F2.2]`
+     - [x] Memory bounded, overflow read from disk `[ref: PRD/F2.4]`
+     - [x] Damaged, tampered or mismatched copies replaced silently `[ref: PRD/F5.2]` `[ref: PRD/F5.3]`
 
 - [x] **T2.2 Index lifecycle: identity, reconcile, invalidate, commit, clear, stats** `[activity: backend-service]`
 
@@ -118,11 +118,11 @@ Turns `ManifestCache` into a three-tier, self-validating cache with a safe lifec
      - `loadManifestsForHistory` stays until T3.3 removes it.
   4. Validate: unit tests; lint; typecheck; build
   5. Success:
-     - [ ] Pruned snapshots never served from memory or disk `[ref: PRD/F5.1]`
-     - [ ] Vault identity change discards old copies in memory and on disk `[ref: PRD/F5.4]`
-     - [ ] Local backups keep everything and need no index download `[ref: PRD/F2.3]` `[ref: PRD/F2.5]`
-     - [ ] Clear drops everything; concurrent loads survive without re-caching `[ref: PRD/F6.3]` `[ref: PRD/F6.5]`
-     - [ ] Stats for diagnostics `[ref: PRD/F7.2]`
+     - [x] Pruned snapshots never served from memory or disk `[ref: PRD/F5.1]`
+     - [x] Vault identity change discards old copies in memory and on disk `[ref: PRD/F5.4]`
+     - [x] Local backups keep everything and need no index download `[ref: PRD/F2.3]` `[ref: PRD/F2.5]`
+     - [x] Clear drops everything; concurrent loads survive without re-caching `[ref: PRD/F6.3]` `[ref: PRD/F6.5]`
+     - [x] Stats for diagnostics `[ref: PRD/F7.2]`
 
 - [x] **T2.3 HistoryLoader** `[activity: backend-service]`
 
@@ -157,11 +157,11 @@ Turns `ManifestCache` into a three-tier, self-validating cache with a safe lifec
   3. Implement: `src/services/HistoryLoader.ts` against `HistorySource` (why-comment header).
   4. Validate: unit tests; lint; typecheck
   5. Success:
-     - [ ] Strict newest-first delivery independent of completion order `[ref: PRD/F3.1]` `[ref: SDD/Acceptance Criteria; Feature 3]`
-     - [ ] Failed or hung manifests counted, not fatal `[ref: PRD/F3.7]`
-     - [ ] Leaving the note stops the load immediately `[ref: PRD/F3.9]`
+     - [x] Strict newest-first delivery independent of completion order `[ref: PRD/F3.1]` `[ref: SDD/Acceptance Criteria; Feature 3]`
+     - [x] Failed or hung manifests counted, not fatal `[ref: PRD/F3.7]`
+     - [x] Leaving the note stops the load immediately `[ref: PRD/F3.9]`
 
-- [ ] **T2.4 Concurrency integration: history load + preview** `[activity: testing]`
+- [x] **T2.4 Concurrency integration: history load + preview** `[activity: testing]`
 
   1. Prime: `[ref: SDD/Runtime View; Primary Flow step 4]` `[ref: PRD/F2.2]`
   2. Test (`tests/services/history-preview-concurrency.test.ts`): uses the real `ManifestCache` (with `ManifestDiskStore` on the fake adapter), the real `HistoryLoader` and the real `RestoreService`; Dropbox downloads are held on per-path deferreds.
@@ -171,8 +171,8 @@ Turns `ManifestCache` into a three-tier, self-validating cache with a safe lifec
   3. Implement: test only; fix production code if it fails.
   4. Validate: test passes deterministically, with no wall-clock waits
   5. Success:
-     - [ ] The measured triple download cannot recur `[ref: PRD/F2.2]`
+     - [x] The measured triple download cannot recur `[ref: PRD/F2.2]`
 
-- [ ] **T2.5 Phase Validation** `[activity: validate]`
+- [x] **T2.5 Phase Validation** `[activity: validate]`
 
   - Run `npm test`, `npm run lint`, `npm run typecheck`, `npm run build`. Check every EARS criterion of SDD Features 1, 2 and 5 against a test. `ManifestCache.ts` stays at or below 400 lines. `[ref: SDD/Acceptance Criteria; Features 1, 2, 5]` `[ref: SDD/Quality Requirements]`

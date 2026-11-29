@@ -490,7 +490,7 @@ export class VersionWalker {
 export interface HistoryLoadHandlers {
   onSnapshots?(snapshots: SnapshotIndexEntry[]): void;           // index loaded; tiers can be computed
   onVersions?(entries: VersionEntry[]): void;                    // newest first, append-only
-  onProgress?(checked: number, total: number): void;             // after each delivered snapshot
+  onProgress?(checked: number, total: number): void;             // per flush (each ~12 ms slice, and before waiting on a slow head); ends at (total, total)
 }
 export interface HistoryLoadResult {
   versions: VersionEntry[];      // all versions in delivery order (index created_at, newest first). Equals listVersionsForPath,
@@ -927,7 +927,7 @@ stateDiagram-v2
 - **i18n:** all strings in `S`, sentence case, "…" for progress.
 - **Logging:**
   - Debug-level events, metadata only:
-    - `history_loaded {snapshot_count, versions, from_memory, from_disk, from_dropbox, failed, first_version_ms, parse_ms_max, longest_task_ms, ms}` (replaces `history_manifests_loaded`; failures by count only);
+    - `history_loaded {snapshot_count, versions, from_memory, from_disk, from_dropbox, failed, first_version_ms, parse_ms_max, longest_task_ms, ms}` (replaces `history_manifests_loaded`; failures by count only; `first_version_ms` is null when no version is found; `parse_ms_max` covers the source parse plus the version walk per manifest);
     - `manifest_loaded {id, source: 'memory'|'disk'|'dropbox', …}` (kept; `cache: 'hit'|'miss'` becomes `source`);
     - `manifest_cache_invalidated {}` (kept, now for `invalidateIndex()`);
     - `manifest_cache_committed {id}` (applyCommittedSnapshot);
@@ -1122,7 +1122,7 @@ stateDiagram-v2
 - `getSettingDefinitions()` is synchronous. The clear button needs no async data. The Could-have size display stays out of scope.
 - A plugin folder copied together with `data.json` carries the same `vault_prefix` and `vault_id`. It then points at the same Dropbox vault, so its cached manifests are valid; the identity stamp only discards copies whose identity differs.
 - `vault_id` can change at runtime: adoption (`main.ts:1048`, `1464`) and `ensureLocalVaultId` regenerating an id inside `checkConsistency` (`VaultIdentity.ts:91`, `:119`, `:189`). `VaultIdentity` gains an optional `onVaultIdChanged` hook (late-bound like the invalidator holder), fired wherever `saveVaultId` runs, which calls `invalidateIndex()`.
-- `matchesEntry`'s hash-set check builds a Set of up to ~6,000 hashes per full. Memoize validated pairs in a `WeakMap<SnapshotManifest, SnapshotIndexEntry>` so repeated memory hits (chain walks, restores) skip it while the entry object is unchanged.
+- `matchesEntry`'s hash-set check builds a Set of up to ~6,000 hashes per full. Memoize the hash Set per manifest in a `WeakMap<SnapshotManifest, Set<string>>` so repeated memory hits (chain walks, restores) do not rebuild it; the remaining `blob_hashes` lookup pass is sub-millisecond. HistoryLoader also flushes pending versions before waiting on a slow head, so the UI is not starved.
 - The real `DataAdapter` semantics (`list` returns `{files, folders}` with full vault-relative paths; whether `write` creates parent folders; `stat` of a missing path) are pinned by a shared fake (`tests/fixtures/fake-data-adapter.ts`) with its own contract tests and confirmed once by a short probe in the dev vault. `ensureIdentity` runs on each fresh index load, and adoption paths call `invalidateIndex()`, so the next load re-checks identity.
 - Loads that started before `clearAll()` must not cache their result: capture `generation` at load start (ADR-10). Writes already queued in the store run before the queued `clear()` and are deleted by it.
 - A slow index download blocks `onSnapshots`; the progress line must already show "Loading versions from Dropbox…" (existing string) until the total is known.
