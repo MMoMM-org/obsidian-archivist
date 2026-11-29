@@ -39,6 +39,15 @@ const DATA_BAK_FILENAME = 'data.json.bak';
 const DEVICE_FILENAME = 'device.json';
 
 /**
+ * The plugin's own folder: `manifest.dir` when Obsidian set it, else
+ * `<configDir>/plugins/<id>`. The single resolution shared by PluginStore,
+ * LegacyTokenMigration and the manifest cache folder.
+ */
+export function resolvePluginDir(plugin: Pick<Plugin, 'app' | 'manifest'>): string {
+  return plugin.manifest.dir ?? `${plugin.app.vault.configDir}/plugins/${plugin.manifest.id}`;
+}
+
+/**
  * Per-device state that must never sync between machines. Persisted at
  * `<plugin-data-dir>/device.json`, written via adapter.write so Obsidian
  * Sync ignores it (ADR-11 sidecar pattern). Each install gets its own
@@ -88,10 +97,7 @@ export class PluginStore {
   // ---- Path resolution -------------------------------------------------------
 
   private get pluginDataDir(): string {
-    return (
-      this.plugin.manifest.dir ??
-      `${this.plugin.app.vault.configDir}/plugins/${this.plugin.manifest.id}`
-    );
+    return resolvePluginDir(this.plugin);
   }
 
   // ---- Write serialization (ROB-003) -----------------------------------------
