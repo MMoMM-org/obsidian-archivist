@@ -833,6 +833,18 @@ describe('ManifestCache.listSnapshotsNewestFirst', () => {
     expect(list.map((s) => s.id)).toEqual(['2026-04-20T03-00-full', '2026-04-15T03-00-inc', '2026-04-10T03-00-full']);
   });
 
+  it('lists from the index only: a disk copy of an unlisted id is not listed and is evicted (SDD F5)', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)], persistence: true });
+    h.adapter.seedFile(filePath(ID_OTHER), JSON.stringify(snap(ID_OTHER).manifest));
+
+    const list = await h.cache.listSnapshotsNewestFirst();
+    await h.cache.whenIdle();
+
+    expect(list.map((s) => s.id)).toEqual([ID_FULL]);
+    expect(h.readSpy).not.toHaveBeenCalled();
+    expect(h.adapter.peekFile(filePath(ID_OTHER))).toBeUndefined();
+    expect(logged(h.logger, 'manifest_cache_evicted')).toEqual([{ count: 1, reason: 'not_in_index' }]);
+  });
 });
 
 // ---------------------------------------------------------------------------
