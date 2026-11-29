@@ -24,6 +24,7 @@ import { MaintenanceScheduler } from './services/MaintenanceScheduler';
 import { StorageProbe } from './services/StorageProbe';
 import { ManifestCache } from './services/ManifestCache';
 import {
+  clearCacheOnAccountChange,
   clearCacheWithNotice,
   createManifestPersistence,
   disconnectWithCacheClear,
@@ -206,6 +207,9 @@ export default class ArchivistPlugin extends Plugin {
 
     this.registerObsidianProtocolHandler('archivist-oauth', async (params) => {
       try {
+        // Read before handleCallback overwrites it: an account switch clears
+        // the manifest cache below (ADR-9).
+        const previousEmail = (await tokenStore.load())?.dropbox_account_email;
         const tokens = await this.oauthFlow!.handleCallback(
           params as unknown as OAuthCallbackParams,
         );
@@ -215,6 +219,14 @@ export default class ArchivistPlugin extends Plugin {
         const email = await this.oauthFlow!.fetchAccountEmail(tokens.access_token);
         if (email) {
           await tokenStore.save({ ...tokens, dropbox_account_email: email });
+        }
+        if (this._manifestCache) {
+          await clearCacheOnAccountChange(
+            { previousEmail, nextEmail: email },
+            this._manifestCache,
+            (message) => { new Notice(`${NOTICE_PREFIX}${message}`); },
+            this.logger,
+          );
         }
         // (Re)build the Dropbox SDK now that tokens exist.
         await buildDropboxClient().catch((e) => {

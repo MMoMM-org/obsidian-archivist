@@ -124,3 +124,38 @@ export async function clearCacheWithNotice(cache: CacheClearer, notify: NotifyUs
   const { failed } = await cache.clearAll();
   notify(partialClearNotice(failed) ?? S.MANIFEST_CACHE_CLEARED);
 }
+
+/** The Dropbox account before and after a re-authentication; null or '' when unknown. */
+export interface AccountSwitch {
+  previousEmail: string | null | undefined;
+  nextEmail: string | null | undefined;
+}
+
+function isDifferentAccount({ previousEmail, nextEmail }: AccountSwitch): boolean {
+  if (!previousEmail || !nextEmail) return false;
+  return previousEmail.toLowerCase() !== nextEmail.toLowerCase();
+}
+
+/**
+ * Re-authentication (ADR-9, phase 3 validation): the old account's manifests
+ * hold its deleted-note names, so a switch to a different account clears the
+ * cache. The same account, or an unknown email on either side, keeps it. Never
+ * throws, so it cannot break the OAuth completion; a failure is logged by code
+ * only (never the email). Resolves true when a clear ran.
+ */
+export async function clearCacheOnAccountChange(
+  accounts: AccountSwitch,
+  cache: CacheClearer,
+  notify: NotifyUser,
+  logger: Pick<Logger, 'debug'>,
+): Promise<boolean> {
+  if (!isDifferentAccount(accounts)) return false;
+  try {
+    const partial = partialClearNotice((await cache.clearAll()).failed);
+    if (partial !== null) notify(partial);
+    return true;
+  } catch (err) {
+    logger.debug('manifest_cache_account_switch_clear_failed', { code: errCode(err) });
+    return false;
+  }
+}

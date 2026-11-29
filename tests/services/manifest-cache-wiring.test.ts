@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MANIFEST_CACHE_FOLDER,
+  clearCacheOnAccountChange,
   clearCacheWithNotice,
   createManifestPersistence,
   disconnectWithCacheClear,
@@ -179,6 +180,72 @@ describe('disconnectWithCacheClear', () => {
     await disconnectWithCacheClear(async () => undefined, cache, notify);
 
     expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('clearCacheOnAccountChange', () => {
+  function makeClearer(failed = 0) {
+    return { clearAll: vi.fn(async () => ({ failed })) };
+  }
+
+  it('clears the cache when the new tokens belong to a different account', async () => {
+    const cache = makeClearer();
+    const notify = vi.fn();
+
+    const cleared = await clearCacheOnAccountChange(
+      { previousEmail: 'old@example.com', nextEmail: 'new@example.com' }, cache, notify, makeLogger(),
+    );
+
+    expect(cleared).toBe(true);
+    expect(cache.clearAll).toHaveBeenCalledOnce();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('keeps the cache for the same account even when the case differs', async () => {
+    const cache = makeClearer();
+
+    const cleared = await clearCacheOnAccountChange(
+      { previousEmail: 'Me@Example.com', nextEmail: 'me@example.COM' }, cache, vi.fn(), makeLogger(),
+    );
+
+    expect(cleared).toBe(false);
+    expect(cache.clearAll).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no tokens before (first connect)', undefined, 'new@example.com'],
+    ['an empty stored email', '', 'new@example.com'],
+    ['a failed fetch of the new email', 'old@example.com', null],
+  ])('keeps the cache with %s', async (_label, previousEmail, nextEmail) => {
+    const cache = makeClearer();
+
+    expect(await clearCacheOnAccountChange({ previousEmail, nextEmail }, cache, vi.fn(), makeLogger())).toBe(false);
+    expect(cache.clearAll).not.toHaveBeenCalled();
+  });
+
+  it('shows the partial notice when files remain, like disconnect', async () => {
+    const notify = vi.fn();
+
+    await clearCacheOnAccountChange(
+      { previousEmail: 'old@example.com', nextEmail: 'new@example.com' }, makeClearer(2), notify, makeLogger(),
+    );
+
+    expect(notify).toHaveBeenCalledExactlyOnceWith(S.MANIFEST_CACHE_CLEAR_PARTIAL);
+  });
+
+  it('swallows a throwing clear and logs only the error code', async () => {
+    const cache = { clearAll: vi.fn(async () => { throw cacheError(); }) };
+    const notify = vi.fn();
+    const logger = makeLogger();
+
+    const cleared = await clearCacheOnAccountChange(
+      { previousEmail: 'old@example.com', nextEmail: 'new@example.com' }, cache, notify, logger,
+    );
+
+    expect(cleared).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledExactlyOnceWith('manifest_cache_account_switch_clear_failed', { code: 'EACCES' });
+    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain('example.com');
   });
 });
 
