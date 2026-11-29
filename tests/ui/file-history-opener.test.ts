@@ -2,7 +2,7 @@
 // A deferred fake loader and an injected clock let every test choose exactly
 // when collection completes relative to the 500 ms notice and the 60 s deadline.
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createFileHistoryOpener,
   NOTICE_DELAY_MS,
@@ -25,6 +25,8 @@ const PATH = 'private/diary.md';
 interface FakeClock extends ProgressClock {
   t: number;
   advance(ms: number): void;
+  /** Scheduled timers that have neither fired nor been cleared. */
+  pending(): number;
 }
 
 function fakeClock(): FakeClock {
@@ -39,6 +41,7 @@ function fakeClock(): FakeClock {
       return handle;
     },
     clear: (handle) => { timers.delete(handle); },
+    pending: () => timers.size,
     advance: (ms) => {
       clock.t += ms;
       for (const [handle, timer] of [...timers]) {
@@ -321,6 +324,94 @@ describe('fileHistoryOpener abort', () => {
     expect(h.events).toEqual(['modal']);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Cleanup: no timer, listener or controller outlives a run
+// ---------------------------------------------------------------------------
+
+describe('fileHistoryOpener cleanup', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('leaves no timer scheduled after a success', async () => {
+    const h = setup();
+    const done = h.open(PATH);
+    h.loads[0].resolve(okResult());
+    await done;
+
+    expect(h.opened).toHaveLength(1);
+    expect(h.clock.pending()).toBe(0);
+  });
+
+  it('leaves no timer scheduled after a failure', async () => {
+    const h = setup();
+    const done = h.open(PATH);
+    h.loads[0].reject(new Error('index'));
+    await done;
+
+    expect(h.clock.pending()).toBe(0);
+  });
+
+  it('leaves no timer scheduled after an unload abort', async () => {
+    const h = setup();
+    const done = h.open(PATH);
+    h.clock.advance(100);
+    h.unload[0]();
+    h.loads[0].resolve({ ...okResult(), aborted: true });
+    await done;
+
+    expect(h.clock.pending()).toBe(0);
+  });
+
+  it('leaves no timer scheduled after a deadline abort', async () => {
+    const h = setup();
+    const done = h.open(PATH);
+    h.clock.advance(TOTAL_DEADLINE_MS + 1);
+    h.loads[0].resolve({ ...okResult(), aborted: true });
+    await done;
+
+    expect(h.loads[0].signal?.aborted).toBe(true);
+    expect(h.clock.pending()).toBe(0);
+  });
+
+  it('forgets finished runs, so a later unload aborts none of their signals', async () => {
+    const h = setup();
+    const runs = [h.open(PATH), h.open('a.md'), h.open('b.md')];
+    h.loads[0].resolve(okResult());
+    h.loads[1].reject(new Error('index'));
+    h.loads[2].resolve(okResult());
+    await Promise.all(runs);
+
+    h.unload[0]();
+
+    expect(h.loads.map((l) => l.signal?.aborted)).toEqual([false, false, false]);
+  });
+
+  it('removes every abort listener it added once a run ends', async () => {
+    const add = vi.spyOn(EventTarget.prototype, 'addEventListener');
+    const remove = vi.spyOn(EventTarget.prototype, 'removeEventListener');
+    const h = setup();
+    const runs = [h.open(PATH), h.open('a.md')];
+    h.loads[0].resolve(okResult());
+    h.loads[1].reject(new Error('index'));
+    await Promise.all(runs);
+
+    for (const { signal } of h.loads) {
+      const added = abortListeners(add, signal);
+      expect(added).toHaveLength(1);
+      expect(abortListeners(remove, signal)).toEqual(added);
+    }
+  });
+});
+
+/** The `abort` listeners `spy` saw being passed on `target`, in call order. */
+function abortListeners(
+  spy: { mock: { calls: unknown[][]; contexts: unknown[] } },
+  target: AbortSignal | undefined,
+): unknown[] {
+  return spy.mock.calls
+    .filter((call, i) => spy.mock.contexts[i] === target && call[0] === 'abort')
+    .map((call) => call[1]);
+}
 
 // ---------------------------------------------------------------------------
 // Logging
