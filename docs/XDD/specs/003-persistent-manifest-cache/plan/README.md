@@ -108,8 +108,8 @@ PRD acceptance criteria are referenced as `PRD/F<feature>.<n>`, where n is the c
 
 **Specification**:
 
-- `docs/XDD/specs/003-persistent-manifest-cache/requirements.md` - Product Requirements (features 1–8, 37 criteria)
-- `docs/XDD/specs/003-persistent-manifest-cache/solution.md` - Solution Design (components, interfaces, ADR-1–7, 33 EARS criteria)
+- `docs/XDD/specs/003-persistent-manifest-cache/requirements.md` - Product Requirements (features 1–8, 39 criteria)
+- `docs/XDD/specs/003-persistent-manifest-cache/solution.md` - Solution Design (components, interfaces, ADR-1–10, 42 EARS criteria)
 - `docs/XDD/specs/003-persistent-manifest-cache/README.md` - Decisions log, measurements, out-of-scope #163/#164
 
 **Key Design Decisions**:

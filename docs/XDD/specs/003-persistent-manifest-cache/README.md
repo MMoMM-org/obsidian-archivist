@@ -14,8 +14,8 @@
 
 | Document | Status | Notes |
 |----------|--------|-------|
-| requirements.md | completed | 8 features, 37 acceptance criteria; approved 2026-11-29 |
-| solution.md | completed | 7 ADRs confirmed; 33 EARS criteria mapped to PRD features 1–8 |
+| requirements.md | completed | 8 features, 39 acceptance criteria; approved 2026-11-29, revised after review |
+| solution.md | completed | 10 ADRs confirmed; 42 EARS criteria mapped to PRD features 1–8 |
 | plan/ | completed | 4 phases, 18 tasks (4 parallel: T1.1, T1.3, T4.1, T4.2); revised after review |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
@@ -45,6 +45,7 @@
 | 2026-11-29 | After a local backup: append the committed entry instead of dropping the index | User choice (review C4). BackupService returns an additive `committed` field; saves the ~3 MB index download after every backup. |
 | 2026-11-29 | Memory budget 150,000 weight units (~45 MB) | User choice (review ROB-005); the measured working set is ~50,000, so 50,000 thrashed on every scan. |
 | 2026-11-29 | Disconnect clears the local cache; clear button always visible | User choice (review SEC-003, COMPAT-003). New PRD criterion F6.7; F6.1 changed to any connection state. |
+| 2026-11-29 | Second validation after review → fixes applied | Design gaps closed: a commit racing an in-flight index load now invalidates instead of appending (was lost until retention/restart); duplicate-id guard on append; failed backups invalidate the index; onVaultIdChanged fires on every saveVaultId (incl. regeneration in checkConsistency); hash-set check memoized per manifest/entry pair. Doc drift fixed: counts (39 PRD / 42 EARS / ADR-1–10), stale EARS wording (clear, field list), backup arrows, show-history abort + 60 s deadline, directory map and boundaries, BackupProgress path. |
 | 2026-11-29 | Reset only via a settings button (Advanced, with confirm), no command | User choice. Diagnostics shows count and size. |
 
 ## Context

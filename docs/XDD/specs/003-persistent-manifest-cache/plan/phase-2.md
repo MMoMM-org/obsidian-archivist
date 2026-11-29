@@ -94,9 +94,14 @@ Turns `ManifestCache` into a three-tier, self-validating cache with a safe lifec
      - **Prune regression:** warm memory and disk, prune P, `invalidateIndex()`, then call `loadManifest(P)` immediately without reloading the index. P is not served locally; the download attempt fails with `PATH_NOT_FOUND`.
      - **Generation (ADR-10):**
        - `invalidateIndex()` during an in-flight index download: the stale result is not cached;
-       - `clearAll()` during a held manifest download, then release: the manifest is not remembered or persisted, and the folder is empty;
+       - `clearAll()` during a held manifest download, then release: the manifest is not remembered or persisted, and the folder holds only `meta.json`;
        - an identity change between two loads (adoption): old memory entries are not served and are re-downloaded.
-     - **Local commit:** `applyCommittedSnapshot(entry, manifest)` appends the entry to a loaded index (no index download) and seeds memory and disk. When no index is loaded, it leaves the index alone.
+     - **Local commit:**
+       - `applyCommittedSnapshot(entry, manifest)` appends the entry to a loaded index (no index download), updates `byId`, and seeds memory and disk; it does not bump the generation;
+       - an id already in the index is not appended twice;
+       - with no index loaded, the index is left alone;
+       - with an index download in flight (held deferred) that predates the append: the commit invalidates instead, and after release the snapshot is listed on the next load and its seeded manifest is not evicted by reconciliation.
+     - **Hash memo:** repeated memory hits on the same full do not rebuild the hash Set (count `Set` constructions or spy on the helper).
      - **Stats and logs:**
        - `getStats()` and `getDiskStats()` return the documented shapes;
        - `manifest_loaded` logs `source`;

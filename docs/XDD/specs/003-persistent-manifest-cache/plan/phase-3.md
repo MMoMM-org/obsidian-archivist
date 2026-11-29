@@ -25,7 +25,7 @@ phase: 3
   - l.1260-1305 settings context;
   - l.1287-1291 disconnect.
 - `src/services/BackupService.ts` (runFull l.342, runIncremental l.454, commitSnapshot l.745-773), `src/services/VaultIdentity.ts`
-- `src/ui/FileVersionsView.ts`, `src/ui/rowSelection.ts`, `src/ui/loadingState.ts`, `src/ui/BackupProgress.ts` (throttle shape, l.47-56)
+- `src/ui/FileVersionsView.ts`, `src/ui/rowSelection.ts`, `src/ui/loadingState.ts`, `src/services/BackupProgress.ts` (throttle shape, l.47-57)
 - `src/ui/settings/sections/Advanced.ts`, `src/ui/settings/sections/Dropbox.ts` (actionRow + confirm pattern), `src/ui/settings/context.ts`
 - `src/ui/DiagnosticsModal.ts`, `src/ui/strings.ts`, `tests/fixtures/obsidian-mock.ts` (MockEl)
 
@@ -62,15 +62,16 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
        - on a no-change run: nothing.
      - **Other invalidation sites:**
        - retention and repair invalidators map to `invalidateIndex()`;
-       - `VaultIdentity` calls `onVaultIdChanged` on every adoption path, which triggers `invalidateIndex()`.
+       - `VaultIdentity` calls `onVaultIdChanged` on every `saveVaultId` (adoption and regeneration), which triggers `invalidateIndex()`;
+       - a backup run that throws after the index append triggers `invalidateIndex()`.
      - **Disconnect:** `clearAll()` runs after the tokens are cleared.
      - **Storage location:** the cache writes only under `<pluginDir>/manifest-cache/` and never calls `saveData`.
      - **Test harness:** the integration harness accepts an injected fake adapter and Dropbox store (one per fixture, no shared state) and constructs the cache with `persistence`.
   3. Implement:
      - **Plugin folder:** export `resolvePluginDir` from `src/infra/PluginStore.ts` and reuse it in both existing places.
      - **Cache construction:** construct `ManifestDiskStore` and pass `persistence: { store, getIdentity: async () => ({ vaultPrefix, vaultId: await pluginStore.loadVaultId() }) }`.
-     - **Backup:** add the additive `committed` return field in `BackupService`. In main.ts, switch the post-backup call to `applyCommittedSnapshot` / `invalidateIndex` as described.
-     - **Adoption:** add the `onVaultIdChanged` hook to the `VaultIdentity` deps (late-bound).
+     - **Backup:** add the additive `committed` return field in `BackupService`, threading the committed entry and `indexRebuilt` up from `commitSnapshot` (l.725-775, today `void`) and `appendToIndexWithSelfHeal` (l.787, today `void`). In main.ts, switch the post-backup call to `applyCommittedSnapshot` / `invalidateIndex` as described, and call `invalidateIndex()` in the backup catch path (l.719ff).
+     - **Vault id changes:** add the `onVaultIdChanged` hook to the `VaultIdentity` deps (late-bound) and fire it wherever `saveVaultId` runs (`VaultIdentity.ts:91`, `:119`), which covers adoption and the regeneration inside `checkConsistency`.
      - **Disconnect:** call `clearAll()` in the disconnect flow.
      - **Loader:** construct one `HistoryLoader` and pass it to the `FileVersionsView` deps and to show history.
   4. Validate: all tests; lint; typecheck; build

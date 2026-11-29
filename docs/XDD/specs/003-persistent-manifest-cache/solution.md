@@ -91,7 +91,7 @@ CON-4 **Obsidian Sync.** Extra files in the plugin folder are not synced; only `
 ```yaml
 - doc: docs/XDD/specs/003-persistent-manifest-cache/requirements.md
   relevance: HIGH
-  why: "Features 1–8 and the 37 acceptance criteria this design satisfies"
+  why: "Features 1–8 and the 39 acceptance criteria this design satisfies"
 
 - doc: docs/XDD/specs/003-persistent-manifest-cache/README.md
   relevance: HIGH
@@ -203,7 +203,7 @@ CON-4 **Obsidian Sync.** Extra files in the plugin folder are not synced; only `
   - The `CHAIN_BROKEN` conversion for a missing parent manifest. Index reconciliation removes pruned ids from disk and from memory, so a pruned parent is not served locally.
   - RowSelection-based in-place selection (#137) and arrow-key focus behaviour (#138).
 - **Can Modify**: `ManifestCache` internals and API, `FileVersionsView` loading and rendering, the show-history wiring in `main.ts`, `DiagnosticsModal`, `Advanced.ts`, `SettingsContext`, strings, docs.
-- **Must Not Touch**: the backup write path (`ManifestBuilder`; `BackupService` only gains one additive return field, `committed`), Dropbox layout, `snapshot_index.json` format, `data.json` schema, `PluginStore` files. Out of scope: #163, #164.
+- **Must Not Touch**: the backup write path (`ManifestBuilder`; `BackupService` only gains the additive return field `committed`, threaded up from `commitSnapshot`/`appendToIndexWithSelfHeal`), Dropbox layout, `snapshot_index.json` format, `data.json` schema, the data files `PluginStore` writes (its code gains the shared `resolvePluginDir` export). Out of scope: #163, #164.
 
 ### External Interfaces
 
@@ -276,7 +276,7 @@ Typecheck: npm run typecheck   # src only (tsconfig includes src/**); new test f
   - Manifests are immutable per id, apart from #164, which the index-entry check catches. So a local copy is always reusable once it matches its index entry.
   - Keeping the `ManifestLoader` contract means `RestoreService`, the Backup Browser and restore operations benefit without changes.
   - Separating disk I/O (`ManifestDiskStore`), caching policy (`ManifestCache`), loading order (`HistoryLoader`) and rename semantics (`VersionWalker`) keeps each file small and testable without Obsidian.
-- **Key Decisions:** ADR-1 to ADR-7 below.
+- **Key Decisions:** ADR-1 to ADR-10 below.
 
 ## Building Block View
 
@@ -294,7 +294,8 @@ graph LR
     MC --> DB[DropboxClient]
     ADV[Advanced settings section] --> MC
     DIAG[DiagnosticsModal] --> MC
-    BK[Backup / Retention / Repair] -->|invalidateIndex| MC
+    BK[Backup] -->|applyCommittedSnapshot| MC
+    RR[Retention / Repair / vault id change] -->|invalidateIndex| MC
 ```
 
 | Component | Single responsibility |
@@ -314,12 +315,19 @@ graph LR
 .
 ├── src/
 │   ├── infra/
-│   │   └── ManifestDiskStore.ts          # NEW: plugin-folder manifest files + identity stamp
+│   │   ├── ManifestDiskStore.ts          # NEW: plugin-folder manifest files + identity stamp
+│   │   ├── PluginStore.ts                # MODIFY: export resolvePluginDir
+│   │   └── LegacyTokenMigration.ts       # MODIFY: use resolvePluginDir
+│   ├── util/
+│   │   ├── paths.ts                      # MODIFY: extract + export SNAPSHOT_ID_RE
+│   │   └── errCode.ts                    # NEW: error → code helper for logging
 │   ├── services/
 │   │   ├── ManifestCache.ts              # MODIFY: tiers, budget, request sharing, reconcile, stats, invalidateIndex/clearAll
 │   │   ├── VersionWalker.ts              # NEW: incremental rename-aware version walk
 │   │   ├── HistoryLoader.ts              # NEW: ordered newest-first history load with events + abort
-│   │   └── RestoreService.ts             # MODIFY: listVersionsForPath delegates to VersionWalker
+│   │   ├── RestoreService.ts             # MODIFY: listVersionsForPath delegates to VersionWalker
+│   │   ├── BackupService.ts              # MODIFY: additive `committed` return field
+│   │   └── VaultIdentity.ts              # MODIFY: onVaultIdChanged hook wherever saveVaultId runs
 │   ├── ui/
 │   │   ├── historyProgress.ts            # NEW: throttled progress status (keeps FileVersionsView from growing)
 │   │   ├── fileHistoryOpener.ts          # NEW: show-history open flow with delayed notice (testable outside main.ts)
@@ -331,7 +339,10 @@ graph LR
 │   │       └── sections/Advanced.ts      # MODIFY: clear button
 │   └── main.ts                           # MODIFY: wiring, invalidateIndex, show history via HistoryLoader
 ├── tests/
+│   ├── fixtures/fake-data-adapter.ts            # NEW: shared DataAdapter fake (+ contract tests)
 │   ├── infra/manifest-disk-store.test.ts        # NEW
+│   ├── services/history-preview-concurrency.test.ts # NEW
+│   ├── services/_legacy-list-versions.ts        # NEW: frozen oracle
 │   ├── services/manifest-cache.test.ts          # MODIFY
 │   ├── services/version-walker.test.ts          # NEW
 │   ├── services/history-loader.test.ts          # NEW
@@ -341,7 +352,8 @@ graph LR
 ├── PRIVACY.md                                   # MODIFY: Local data section
 └── docs/
     ├── architecture-overview.md                 # MODIFY: local files table
-    └── installation.md                          # MODIFY: cache is safe to delete
+    ├── installation.md                          # MODIFY: cache is safe to delete
+    └── troubleshooting.md                       # MODIFY: log events
 ```
 
 ### Interface Specifications
@@ -385,7 +397,7 @@ No HTTP endpoints. TypeScript interfaces:
 // src/infra/ManifestDiskStore.ts (NEW)
 export interface CacheIdentity { vaultPrefix: string; vaultId: string | null; }
 
-// Every method validates `id` against SNAPSHOT_ID_RE (exported from src/util/paths.ts, the same regex
+// Every method validates `id` against SNAPSHOT_ID_RE (extracted from the inline literal in src/util/paths.ts:94 and exported; the same regex
 // snapshotPath() uses). A non-matching id is treated as absent: no path is ever built from it (ADR-8).
 
 export interface ManifestDiskStoreDeps {
@@ -436,8 +448,11 @@ export class ManifestCache implements ManifestLoader {
   loadManifest(id: string): Promise<SnapshotManifest>;                    // unchanged signature, now tiered + shared
   /** NEW. `entry` pins the index entry the caller already holds (HistoryLoader); otherwise it comes from the current index. */
   loadManifestWithSource(id: string, entry?: SnapshotIndexEntry): Promise<{ manifest: SnapshotManifest; source: ManifestSource }>;
-  /** NEW. After a local commit: append `entry` to the cached index (if loaded) and seed memory + disk with `manifest`.
-   *  Replaces the post-backup index drop (ADR-4). */
+  /** NEW. After a local commit, replacing the post-backup index drop (ADR-4). Does not bump the generation.
+   *  - index loaded: append `entry` unless its id is already in `byId` (update `byId` and the snapshots array);
+   *  - index load in flight: call invalidateIndex() instead (the in-flight result may predate the append);
+   *  - no index: nothing to update.
+   *  In every case, seed memory and disk with `manifest`. */
   applyCommittedSnapshot(entry: SnapshotIndexEntry, manifest: SnapshotManifest): void;
   /** NEW, tests/diagnostics: resolves when background reconciliation and queued disk work are done. */
   whenIdle(): Promise<void>;
@@ -547,7 +562,7 @@ ENTITY: DiskIdentity (meta.json)
   to: ManifestCache
   data_flow: "loadManifest(id) — shares in-flight requests with a running history load"
 
-- from: main.ts after backup run; RetentionService; RepairService
+- from: RetentionService; RepairService
   to: ManifestCache
   data_flow: "invalidateIndex() via the existing late-bound invalidator holder"
 
@@ -555,9 +570,6 @@ ENTITY: DiskIdentity (meta.json)
   to: ManifestCache
   data_flow: "clearAll() after confirm"
 
-Dropbox:
-  - integration: "Unchanged DropboxClient.downloadJson for misses"
-  - note: "Advanced calls ctx.manifestCache.clear(); main.ts wires it to ManifestCache.clearAll() + notice"
 
 - from: main.ts after a successful backup run
   to: ManifestCache
@@ -570,6 +582,13 @@ Dropbox:
 - from: VaultIdentity (onVaultIdChanged hook, both adoption paths)
   to: ManifestCache
   data_flow: "invalidateIndex(); the next index load re-runs ensureIdentity"
+
+- from: Advanced settings (clear button)
+  to: ManifestCache
+  data_flow: "ctx.manifestCache.clear(); main.ts wires it to ManifestCache.clearAll() + notice"
+
+Dropbox:
+  - integration: "Unchanged DropboxClient.downloadJson for misses"
   - critical_data: [snapshot_index.json, snapshots/<id>.json]
 ```
 
@@ -697,7 +716,7 @@ The walker always sees A, B, C, D, E in that order, which equals what `listVersi
 ```typescript
 it('serves a matching disk copy without downloading', async () => {
   const disk = fakeDiskStore({ 'S1': JSON.stringify(manifest('S1')) });
-  const cache = new ManifestCache({ dropbox, vaultPrefix: 'v', logger, disk, getIdentity });
+  const cache = new ManifestCache({ dropbox, vaultPrefix: 'v', logger, persistence: { store: disk, getIdentity } });
   const { source } = await cache.loadManifestWithSource('S1');
   expect(source).toBe('disk');
   expect(dropbox.downloadJson).not.toHaveBeenCalledWith(expect.stringContaining('S1'), expect.anything());
@@ -763,7 +782,7 @@ sequenceDiagram
 
 #### Secondary Flow: Show history
 1. The command resolves the active path and starts a 500 ms timer that shows the notice `S.HISTORY_COLLECTING` (persistent until hidden).
-2. It awaits `HistoryLoader.load(path, {})`.
+2. It awaits `HistoryLoader.load(path, {}, signal)`; the signal aborts on plugin unload and after a 60 s total deadline (both hide the notice, no modal).
 3. On success it hides the notice and opens `FileHistoryModal` with `result.versions` (unchanged modal).
 4. On error it hides the notice and shows `S.TOAST_ERROR_GENERIC`, as today. No modal opens.
 
@@ -778,7 +797,8 @@ sequenceDiagram
 #### Secondary Flow: Backup commits on this device
 1. `runFull`/`runIncremental` return `{ filesWritten, committed?: { entry, manifest, indexRebuilt } }`.
 2. If `committed` is set and the index was not rebuilt, main.ts calls `applyCommittedSnapshot(entry, manifest)`: the cached index (if loaded) gains the entry, memory and disk gain the manifest. No index download follows.
-3. If the commit self-healed the index (`indexRebuilt`), main.ts calls `invalidateIndex()`.
+3. If the commit self-healed the index (`indexRebuilt`), main.ts calls `invalidateIndex()`: the rebuild already invalidated through the shared holder, but the entry is appended after the rebuild, so an index load could land in between.
+5. If the backup run throws after the index append (HEAD, LocalIndex or cursor step failed), the catch path calls `invalidateIndex()`, because the cache cannot know whether the entry reached the index.
 4. A no-change run (`committed` absent) touches nothing.
 
 
@@ -992,7 +1012,7 @@ stateDiagram-v2
 
 - [x] ADR-10 **One cache generation instead of a store epoch:** `ManifestCache.generation` is bumped by `invalidateIndex`, `clearAll` and an identity reset; index loads and manifest loads capture it at start and neither assign the index nor remember/persist results when it moved. The store keeps a single FIFO queue for write/remove/clear.
   - Rationale: the epoch captured at enqueue time missed loads that started before a clear (review SEC-004, ROB-001/002); the queue order already covers queued writes (COMPAT-005).
-  - Trade-offs: a load racing a clear is served once from Dropbox without caching.
+  - Trade-offs: a load racing a clear, an invalidation or an identity reset is served once without caching; manifests in flight when retention runs are downloaded once more next time.
   - User confirmed: 2026-11-29 (review fix)
 
 ## Quality Requirements
@@ -1054,7 +1074,7 @@ stateDiagram-v2
 - [ ] THE SYSTEM SHALL validate memory hits against the index entry exactly like disk copies.
 - [ ] IF an id does not match the snapshot id pattern, THEN THE SYSTEM SHALL treat it as absent on disk and never build a file path from it.
 - [ ] WHEN `invalidateIndex`, `clearAll` or an identity reset happens during a load, THE SYSTEM SHALL neither cache that load's index nor remember or persist its manifests.
-- [ ] IF a disk copy fails parsing or schema validation, or does not match its index entry (`id`, `type`, `parent_id`, `created_at`, `vault_prefix`), THEN THE SYSTEM SHALL discard it, re-download and replace it.
+- [ ] IF a disk copy fails parsing or schema validation, or does not match its index entry (`id`, `type`, `parent_id`, `created_at`, `device_id`, `vault_prefix`, file-hash set = `blob_hashes`), THEN THE SYSTEM SHALL discard it, re-download and replace it.
 - [ ] IF a downloaded manifest does not match its index entry, THEN THE SYSTEM SHALL use it for the load but not persist it.
 - [ ] WHEN the stored identity stamp differs from the current `vault_prefix` or `vault_id`, THE SYSTEM SHALL clear the folder before any disk read.
 - [ ] THE SYSTEM SHALL list snapshots only from the index, never from disk contents.
@@ -1062,7 +1082,10 @@ stateDiagram-v2
 **Feature 6 — clear (PRD F6)**
 - [ ] THE SYSTEM SHALL show a destructive "Clear local manifest cache" action with an explanatory description in Settings → Advanced.
 - [ ] WHEN the action is clicked, THE SYSTEM SHALL ask for confirmation with Cancel as default; IF cancelled, THEN nothing changes.
-- [ ] WHEN confirmed, THE SYSTEM SHALL drop index, memory and disk copies, drop writes queued before the clear, and show a success notice.
+- [ ] WHEN confirmed, THE SYSTEM SHALL drop index, memory and disk copies (writes queued before the clear run first and are deleted by it; loads started before it are not cached), and show a success notice.
+- [ ] WHILE an index load is in flight, WHEN a local commit is applied, THE SYSTEM SHALL invalidate the index instead of appending, so the committed snapshot cannot be lost.
+- [ ] IF the committed id is already in the cached index, THEN THE SYSTEM SHALL NOT append it again.
+- [ ] IF a backup run fails after its index append, THEN THE SYSTEM SHALL invalidate the index.
 - [ ] IF some files cannot be removed, THEN THE SYSTEM SHALL show a partial-failure notice with the count and the folder.
 - [ ] WHEN Dropbox is disconnected, THE SYSTEM SHALL clear the local manifest cache.
 - [ ] WHILE a history load runs during a clear, THE SYSTEM SHALL let it complete from Dropbox without an error.
@@ -1078,7 +1101,7 @@ stateDiagram-v2
 
 ### Known Technical Issues
 
-- **Index staleness on non-designated devices (#163):** the index reloads only after a local backup, retention, repair or restart. Reconciliation inherits that delay.
+- **Index staleness on non-designated devices (#163):** the index reloads only after retention, repair, a vault id change, a failed backup or restart. Reconciliation inherits that delay.
 - **Same-minute id collisions (#164):** the cache guards itself by the entry match, but cannot fix the overwritten manifest. Such a manifest is never persisted, so it is downloaded again on every open until #164 is fixed.
 - **`snapshot_index.json` is ~3 MB** (blob hashes). It is no longer re-downloaded after local backups (ADR-4); it still is after retention and repair.
 
@@ -1097,7 +1120,8 @@ stateDiagram-v2
 - `parseSnapshotManifest` error messages can contain a vault path (`Manifest.ts:85-87`). Log only a reason code.
 - `getSettingDefinitions()` is synchronous. The clear button needs no async data. The Could-have size display stays out of scope.
 - A plugin folder copied together with `data.json` carries the same `vault_prefix` and `vault_id`. It then points at the same Dropbox vault, so its cached manifests are valid; the identity stamp only discards copies whose identity differs.
-- `vault_id` can change at runtime (adoption in `main.ts:1048`, `1464`). `VaultIdentity` gains an optional `onVaultIdChanged` hook (late-bound like the invalidator holder) so every adoption path, present or future, calls `invalidateIndex()`.
+- `vault_id` can change at runtime: adoption (`main.ts:1048`, `1464`) and `ensureLocalVaultId` regenerating an id inside `checkConsistency` (`VaultIdentity.ts:91`, `:119`, `:189`). `VaultIdentity` gains an optional `onVaultIdChanged` hook (late-bound like the invalidator holder), fired wherever `saveVaultId` runs, which calls `invalidateIndex()`.
+- `matchesEntry`'s hash-set check builds a Set of up to ~6,000 hashes per full. Memoize validated pairs in a `WeakMap<SnapshotManifest, SnapshotIndexEntry>` so repeated memory hits (chain walks, restores) skip it while the entry object is unchanged.
 - The real `DataAdapter` semantics (`list` returns `{files, folders}` with full vault-relative paths; whether `write` creates parent folders; `stat` of a missing path) are pinned by a shared fake (`tests/fixtures/fake-data-adapter.ts`) with its own contract tests and confirmed once by a short probe in the dev vault. `ensureIdentity` runs on each fresh index load, and adoption paths call `invalidateIndex()`, so the next load re-checks identity.
 - Loads that started before `clearAll()` must not cache their result: capture `generation` at load start (ADR-10). Writes already queued in the store run before the queued `clear()` and are deleted by it.
 - A slow index download blocks `onSnapshots`; the progress line must already show "Loading versions from Dropbox…" (existing string) until the total is known.
@@ -1131,6 +1155,7 @@ stateDiagram-v2
 | Term | Definition | Context |
 |------|------------|---------|
 | `ManifestLoader` | Interface with `loadManifest(id)` | Consumed by `RestoreService` |
-| `invalidateIndex()` | Drop only the cached snapshot index | After backup, retention, repair |
+| `invalidateIndex()` | Drop only the cached snapshot index, bump the generation | After retention, repair, vault id change, failed backup, self-healed commit |
+| `applyCommittedSnapshot()` | Append a locally committed entry and seed its manifest | After a successful local backup |
 | `clearAll()` | Drop index, memory and disk copies | Settings clear button |
 | EARS | Easy Approach to Requirements Syntax | Acceptance criteria format |
