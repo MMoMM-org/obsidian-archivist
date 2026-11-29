@@ -22,6 +22,7 @@ const ID_FULL = '2026-04-20T03-00-full';
 const ID_INC = '2026-04-20T03-15-inc';
 const ID_OTHER = '2026-04-21T03-00-inc';
 const SECRET = '/SECRET/vault/Notes/diary.md';
+const INDEX_GATE = '<index>';
 const ADAPTER_OPS: FakeAdapterOp[] = ['read', 'write', 'remove', 'list', 'stat', 'mkdir', 'rmdir', 'exists'];
 
 // ---------------------------------------------------------------------------
@@ -100,20 +101,24 @@ function makeDropbox(snaps: Snap[], opts: { indexError?: Error } = {}) {
   const gates = new Map<string, ReturnType<typeof makeGate>>();
   const failures = new Map<string, Error>();
 
+  const passGate = async (key: string): Promise<void> => {
+    const gate = gates.get(key);
+    if (!gate) return;
+    gates.delete(key);
+    gate.arrive();
+    await gate.wait;
+  };
+
   const downloadJson = vi.fn(async (path: string): Promise<unknown> => {
     if (path.endsWith('snapshot_index.json')) {
+      await passGate(INDEX_GATE);
       if (opts.indexError) throw opts.indexError;
       return indexOf(snaps.map((s) => s.entry));
     }
     const match = /snapshots\/(.+)\.json$/.exec(path);
     if (!match) throw new Error('fixture: unexpected path');
     const id = match[1];
-    const gate = gates.get(id);
-    if (gate) {
-      gates.delete(id);
-      gate.arrive();
-      await gate.wait;
-    }
+    await passGate(id);
     const failure = failures.get(id);
     if (failure) {
       failures.delete(id);
@@ -132,6 +137,12 @@ function makeDropbox(snaps: Snap[], opts: { indexError?: Error } = {}) {
     hold(id: string): Gate {
       const gate = makeGate();
       gates.set(id, gate);
+      return gate;
+    },
+    /** Park the next snapshot_index.json download until released. */
+    holdIndex(): Gate {
+      const gate = makeGate();
+      gates.set(INDEX_GATE, gate);
       return gate;
     },
     failNext(id: string, err: Error): void {
@@ -422,6 +433,7 @@ describe('ManifestCache downloads', () => {
     expect(second.source).toBe('dropbox');
     expect(h.store.write).not.toHaveBeenCalled();
     expect(h.adapter.peekFile(filePath(ID_INC))).toBeUndefined();
+    expect(h.cache.getStats().cached).toBe(0); // never servable, so it costs no budget
   });
 
   it('survives ENOSPC with a truncated file; the next session rejects the copy and re-downloads', async () => {
@@ -463,6 +475,7 @@ describe('ManifestCache downloads', () => {
 
     expect(h.readSpy).not.toHaveBeenCalled();
     expect(h.store.write).not.toHaveBeenCalled();
+    expect(h.cache.getStats().cached).toBe(0);
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   });
 });
@@ -526,6 +539,109 @@ describe('ManifestCache request sharing', () => {
     expect(h.store.write).not.toHaveBeenCalled();
     expect((await h.adapter.list(DIR)).files).toEqual([`${DIR}/meta.json`]);
     expect(await sourceOf(h.cache, ID_FULL)).toBe('dropbox');
+  });
+
+  it('a load whose index download straddles clearAll neither remembers nor persists', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)], persistence: true });
+    const indexGate = h.dropbox.holdIndex();
+    const manifestGate = h.dropbox.hold(ID_FULL);
+    const load = h.cache.loadManifestWithSource(ID_FULL);
+    await indexGate.reached;
+
+    await h.cache.clearAll();
+    indexGate.release();
+    await manifestGate.reached;
+    manifestGate.release();
+    expect((await load).source).toBe('dropbox');
+    await h.flush();
+
+    expect(h.store.write).not.toHaveBeenCalled();
+    expect(h.cache.getStats().cached).toBe(0);
+    expect(await sourceOf(h.cache, ID_FULL)).not.toBe('memory');
+  });
+
+  it('a load whose index download straddles clearAll is not shared with later loads', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)] });
+    const indexGate = h.dropbox.holdIndex();
+    const manifestGate = h.dropbox.hold(ID_FULL);
+    const stale = h.cache.loadManifestWithSource(ID_FULL);
+    await indexGate.reached;
+
+    await h.cache.clearAll();
+    indexGate.release();
+    await manifestGate.reached;
+    const fresh = h.cache.loadManifestWithSource(ID_FULL);
+    manifestGate.release();
+    const [a, b] = await Promise.all([stale, fresh]);
+
+    expect(a.manifest).not.toBe(b.manifest);
+    expect(h.dropbox.snapshotDownloads()).toBe(2);
+    expect(await sourceOf(h.cache, ID_FULL)).toBe('memory'); // the post-clear load is cached
+  });
+
+  it('a load whose index download straddles clearAll does not join a load started after the clear', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s] });
+    const indexGate = h.dropbox.holdIndex();
+    const stale = h.cache.loadManifestWithSource(ID_FULL);
+    await indexGate.reached;
+    await h.cache.clearAll();
+    const freshGate = h.dropbox.hold(ID_FULL);
+    const fresh = h.cache.loadManifestWithSource(ID_FULL, s.entry); // pinned: skips the held index
+    await freshGate.reached;
+
+    const staleGate = h.dropbox.hold(ID_FULL);
+    indexGate.release();
+    await new Promise<void>((r) => setImmediate(r)); // the stale load now joins or starts its own
+    freshGate.release();
+    staleGate.release();
+    const [a, b] = await Promise.all([stale, fresh]);
+
+    expect(a.manifest).not.toBe(b.manifest);
+    expect(h.dropbox.snapshotDownloads()).toBe(2);
+  });
+
+  /** Park the next disk read on a deferred, then answer it with `text`. */
+  function holdDiskRead(h: ReturnType<typeof setup>, text: string): ReturnType<typeof makeGate> {
+    const gate = makeGate();
+    h.readSpy.mockImplementationOnce(async () => {
+      gate.arrive();
+      await gate.wait;
+      return text;
+    });
+    return gate;
+  }
+
+  it('a disk read that straddles clearAll returns its copy but does not remember it', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s], persistence: true });
+    const gate = holdDiskRead(h, JSON.stringify(s.manifest));
+    const load = h.cache.loadManifestWithSource(ID_FULL);
+    await gate.reached;
+
+    await h.cache.clearAll();
+    gate.release();
+    const result = await load;
+
+    expect(result.source).toBe('disk');
+    expect(result.manifest).toEqual(s.manifest);
+    expect(h.cache.getStats().cached).toBe(0);
+    expect(await sourceOf(h.cache, ID_FULL)).toBe('dropbox');
+  });
+
+  it('a rejected disk copy whose re-download straddles clearAll is neither remembered nor persisted', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)], persistence: true });
+    const gate = holdDiskRead(h, '{"schema_version":"1.0","id":');
+    const load = h.cache.loadManifestWithSource(ID_FULL);
+    await gate.reached;
+
+    await h.cache.clearAll();
+    gate.release();
+    expect((await load).source).toBe('dropbox');
+    await h.flush();
+
+    expect(h.store.write).not.toHaveBeenCalled();
+    expect(h.cache.getStats().cached).toBe(0);
   });
 
   it('clearAll drops memory and disk copies', async () => {

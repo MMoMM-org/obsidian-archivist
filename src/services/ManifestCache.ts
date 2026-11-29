@@ -122,10 +122,13 @@ export class ManifestCache implements ManifestLoader {
 
   /** `entry` pins the index entry the caller already holds (HistoryLoader); otherwise it comes from the current index. */
   async loadManifestWithSource(id: string, entry?: SnapshotIndexEntry): Promise<SourcedManifest> {
+    const gen = this.generation; // before the index await, so a clear during it counts (ADR-10)
     const resolved = entry ?? (await this.loadIndex()).byId.get(id) ?? null;
     const hit = this.memoryHit(id, resolved);
     if (hit) return hit;
-    return this.inFlight.get(id) ?? this.startLoad(id, resolved);
+    // Sharing is keyed by id only: a caller pinning another entry joins the running load (SDD example).
+    const shared = gen === this.generation ? this.inFlight.get(id) : undefined;
+    return shared ?? this.startLoad(id, resolved, gen);
   }
 
   /**
@@ -182,10 +185,7 @@ export class ManifestCache implements ManifestLoader {
    * Disk copies stay: they are re-validated against the next index.
    */
   invalidate(): void {
-    this.generation += 1;
-    this.indexCache = null;
-    this.indexPromise = null;
-    this.memory.clear();
+    this.resetMemory();
     this.deps.logger.debug('manifest_cache_invalidated', {});
   }
 
@@ -195,10 +195,7 @@ export class ManifestCache implements ManifestLoader {
    * Resolves with the number of disk files that could not be removed.
    */
   async clearAll(): Promise<{ failed: number }> {
-    this.generation += 1;
-    this.indexCache = null;
-    this.indexPromise = null;
-    this.memory.clear();
+    this.resetMemory();
     this.inFlight.clear();
     const { count, code } = await this.clearDisk();
     this.deps.logger.debug('manifest_cache_cleared', code === undefined ? { failed: count } : { failed: count, code });
@@ -206,6 +203,14 @@ export class ManifestCache implements ManifestLoader {
   }
 
   // ---- Internals -------------------------------------------------------------
+
+  /** Start a new generation and drop the index and the memory tier. */
+  private resetMemory(): void {
+    this.generation += 1;
+    this.indexCache = null;
+    this.indexPromise = null;
+    this.memory.clear();
+  }
 
   private loadIndex(): Promise<LoadedIndex> {
     if (this.indexCache) return Promise.resolve(this.indexCache);
@@ -246,9 +251,11 @@ export class ManifestCache implements ManifestLoader {
     return { manifest, source: 'memory' };
   }
 
-  private startLoad(id: string, entry: SnapshotIndexEntry | null): Promise<SourcedManifest> {
+  /** A load from an outdated generation still runs for its caller but is never shared. */
+  private startLoad(id: string, entry: SnapshotIndexEntry | null, gen: number): Promise<SourcedManifest> {
     this.counts.started += 1;
-    const pending = this.loadFromDiskOrDropbox(id, entry, this.generation);
+    const pending = this.loadFromDiskOrDropbox(id, entry, gen);
+    if (gen !== this.generation) return pending;
     this.inFlight.set(id, pending);
     const release = (): void => {
       if (this.inFlight.get(id) === pending) this.inFlight.delete(id);
@@ -263,10 +270,10 @@ export class ManifestCache implements ManifestLoader {
     if (local) return this.loaded(id, local, 'disk', t0);
     const downloaded = await this.download(id);
     this.counts.fromDropbox += 1;
-    if (gen === this.generation) {
+    // A #164 mismatch or an unlisted id is still used for this load, but never cached.
+    if (gen === this.generation && entry && matchesEntry(downloaded, entry, this.deps.vaultPrefix)) {
       this.remember(id, downloaded);
-      // A #164 mismatch is still used for this load, but never persisted.
-      if (entry && matchesEntry(downloaded, entry, this.deps.vaultPrefix)) this.persist(id, downloaded);
+      this.persist(id, downloaded);
     }
     return this.loaded(id, downloaded, 'dropbox', t0);
   }
