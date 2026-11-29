@@ -126,9 +126,11 @@ keeps it from being replicated across devices when Obsidian Sync runs
 
 > **Heads up for non-Obsidian-Sync users:** iCloud, Syncthing, and the
 > Dropbox Desktop app's vault-folder sync replicate **everything** under
-> the vault, sidecar files included. If you use those tools, exclude
-> `.obsidian/plugins/obsidian-archivist/` from sync on each device. See
-> the README's *How tokens are stored* section.
+> the vault, sidecar files and the local manifest cache included. If you
+> use those tools, exclude `.obsidian/plugins/archivist/` from sync on
+> each device. See the README's *How tokens are stored* section and
+> [PRIVACY.md → Local data](../PRIVACY.md#local-data) for per-tool
+> exclusion steps.
 
 ## Restore: in-app vs CLI
 
@@ -161,15 +163,16 @@ can rebuild any snapshot offline.
 | Where | What | Synced where? |
 |-------|------|----------------|
 | `Apps/Archivist/<prefix>/` (Dropbox) | Snapshots, blobs, manifests, HEAD, vault_meta | Dropbox cloud |
-| `<vault>/.obsidian/plugins/obsidian-archivist/data.json` | Settings, vault_id, UI state | Obsidian Sync (yes); other vault syncers (yes) |
+| `<vault>/.obsidian/plugins/archivist/data.json` | Settings, vault_id, UI state | Obsidian Sync (yes); other vault syncers (yes) |
 | Obsidian `app.secretStorage` (id `archivist-dropbox-tokens`) | OAuth tokens (per-machine) | Never — lives in the OS keychain via Electron `safeStorage` (macOS Keychain / Windows DPAPI / Linux libsecret). Out of reach of any vault-replicating sync tool. See ADR-21. |
-| `<vault>/.obsidian/plugins/obsidian-archivist/device.json` | device_id + designated flag | Obsidian Sync (no — adapter.write); other vault syncers (yes — exclude if you want per-device state). |
-| `<vault>/.obsidian/plugins/obsidian-archivist/index.json` | Local index cache (regeneratable) | Same as device.json |
+| `<vault>/.obsidian/plugins/archivist/device.json` | device_id + designated flag | Obsidian Sync (no — adapter.write); other vault syncers (yes — exclude if you want per-device state). |
+| `<vault>/.obsidian/plugins/archivist/index.json` | Local index cache (regeneratable) | Same as device.json |
+| `<vault>/.obsidian/plugins/archivist/manifest-cache/` | Local manifest cache: one `<snapshot-id>.json` copy per loaded or locally committed snapshot, plus `meta.json` (`schema`, `vault_prefix`, `vault_id`). Per device, safe to delete; cleared on disconnect, on a switch to another Dropbox account, on a vault id change and via Settings → Advanced → *Clear local manifest cache*. | Same as device.json |
 
-`device.json` and `index.json` are written via `adapter.write` (not
-`plugin.saveData`), so Obsidian Sync ignores them by design. Folder-
-replicating sync tools (iCloud, Syncthing, Dropbox Desktop on the vault
-folder) don't make that distinction — configure path exclusions if you
+`device.json`, `index.json` and `manifest-cache/` are written via
+`adapter.write` (not `plugin.saveData`), so Obsidian Sync ignores them
+by design. Folder-replicating sync tools (iCloud, Syncthing, Dropbox
+Desktop on the vault folder) don't make that distinction — configure path exclusions if you
 want each device to keep its own backup state.
 
 ## Going deeper

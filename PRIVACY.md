@@ -1,6 +1,6 @@
 # Privacy Policy — Archivist for Obsidian
 
-_Last updated: 2026-05-13. The "Security of local credentials" section was rewritten for ADR-21: Archivist now uses Obsidian's encrypted secret store (Electron `safeStorage`) instead of an on-disk `tokens.json`. Earlier versions of this policy (covering Archivist 0.7.x and earlier) described the plaintext-file behavior._
+_Last updated: 2026-11-29. Added the "Local data" section, which lists the files Archivist keeps on your device, including the local manifest cache (`manifest-cache/`, issue #134). On 2026-05-13 the "Security of local credentials" section was rewritten for ADR-21: Archivist now uses Obsidian's encrypted secret store (Electron `safeStorage`) instead of an on-disk `tokens.json`. Earlier versions of this policy (covering Archivist 0.7.x and earlier) described the plaintext-file behavior._
 
 ## TL;DR
 
@@ -10,6 +10,7 @@ Archivist is an offline-first, zero-telemetry Obsidian community plugin. Your va
 
 - **Your vault content** (Markdown files, attachments, etc.) is hashed with SHA-256 and uploaded via the Dropbox API to `/Apps/Archivist/<your-vault-prefix>/` in **your** Dropbox account. Nothing leaves your device other than to reach your Dropbox.
 - **Backup metadata** (file paths, sizes, modification timestamps, snapshot manifests) is stored in the same folder in JSON form.
+- **Local state and copies of snapshot manifests** are kept in the plugin folder on your device. See "Local data" below.
 - **Authentication tokens** (Dropbox OAuth access and refresh tokens) are stored in Obsidian's encrypted secret store (`app.secretStorage`, introduced in Obsidian 1.11.4 and backed by Electron's `safeStorage`). They are **not** written to `data.json`, **not** written to disk as plaintext, and **not** synced by Obsidian Sync. See "Security of local credentials" below for platform-specific encryption guarantees.
 
 ## What Archivist does NOT do
@@ -44,12 +45,56 @@ Two important caveats:
 - **In-Obsidian process boundary**: Any other plugin running inside the same Obsidian instance can read your token by calling `app.secretStorage.getSecret('archivist-dropbox-tokens')`. Obsidian does not isolate secrets per plugin. Only install plugins from sources you trust, and review the source of plugins that handle sensitive data.
 - **Sustained local attacker**: Malware running as your user can in principle extract both the master key (via the keychain API or DPAPI as your user) and the encrypted blob, then decrypt offline. If you suspect a compromise, click **Disconnect Dropbox** in Settings to revoke the refresh token server-side — that immediately renders any leaked copy useless.
 
+## Local data
+
+Archivist keeps the following files in its plugin folder, `<vault>/.obsidian/plugins/archivist/` (`.obsidian` is your vault's configuration folder). None of them holds note content or credentials, and Archivist does not upload them anywhere.
+
+| File | What it contains | Synced by Obsidian Sync? | Safe to delete? |
+|---|---|---|---|
+| `data.json` | Settings, the vault id (`vault_id`) that ties this vault to its Dropbox folder, and UI state. | Yes, when Obsidian Sync syncs your community plugins. | No. Archivist falls back to default settings and creates a new vault id, so backups stop until you adopt the existing Dropbox folder again. |
+| `data.json.bak` | Only present if `data.json` could not be read once: a copy of the unreadable settings. | No. | Yes. |
+| `index.json` | The local backup index: path, content hash, size and modification time of every backed-up file, plus the ids and times of the last full and incremental backup. | No. | Yes, but the next backup on this device becomes a full backup (unchanged files are not uploaded again). |
+| `pending_changes.json` | The queue of file changes, deletions and renames (paths only) recorded since the last backup. | No. | Not recommended. Pending renames are lost, and with **Enable reconcile scan on startup** (Settings → Advanced) turned off, changes made since the last backup are missed until the next full backup. |
+| `device.json` | This device's id, its label and whether it is the designated backup device. | No. | Not recommended. Archivist creates a new device id, and this device stops backing up until you turn on **This device backs up the vault** (Settings → Schedule) again. |
+| `manifest-cache/` | The local manifest cache: copies of snapshot manifests (`<snapshot-id>.json`, one per snapshot) and `meta.json`, which records the vault prefix and vault id the copies belong to. | No. | Yes. Missing copies are downloaded again when needed. |
+
+Obsidian Sync carries `data.json` only. Archivist writes the other files directly (`adapter.write`), so Obsidian Sync does not carry them to your other devices. Your Dropbox tokens are not in this folder; see "Security of local credentials".
+
+### The local manifest cache
+
+The Backup Browser, the **File versions** view (*Restore…*) and **Show history of current file** read snapshot manifests. To avoid downloading the same manifests again after every restart, Archivist saves a copy of each manifest it loads, and of each snapshot this device backs up, in `manifest-cache/`. The cache is per device and is never stored in `data.json`.
+
+What you should know about it:
+
+- **Content.** A manifest lists the paths of the files in a snapshot, including notes you have since deleted or renamed, their content hashes, sizes and modification times, the rename history, the vault name and the id of the device that made the snapshot. It does not contain note content. The same manifests are already stored unencrypted in your Dropbox folder (spec 001, ADR-15).
+- **Storage.** The copies are plain, unencrypted JSON, written with your system's default file permissions, like your notes. Anyone who can read your vault folder can read them. Backup tools that copy your vault or home folder, such as Time Machine, include them.
+- **Size.** The folder grows with the number of snapshots you have opened history for and, on the backing-up device, with each new snapshot. Copies of snapshots that retention deleted are removed the next time the snapshot list is loaded.
+- **Checks.** Before a local copy is used, Archivist compares it with that snapshot's entry in the snapshot list on Dropbox: id, type, parent snapshot, creation time, device id, vault prefix and the full set of file hashes. A copy that is damaged or does not match is discarded and downloaded again. The lists of deleted paths and renames in a copy are not covered by this check, so a local process that edits a copy can change which deletions and renames Archivist shows. Restores still verify the content hash of every file they download.
+- **Clearing.** The cache is cleared when you:
+  - click **Disconnect** in Settings → Dropbox account;
+  - connect a different Dropbox account (reconnecting the same account keeps it; if the account's email address cannot be read, the cache is kept);
+  - adopt another Dropbox folder for this vault, which changes the vault id;
+  - click **Clear local manifest cache** in Settings → Advanced and confirm.
+
+  If some files cannot be removed, Archivist shows *"Some files in the manifest-cache folder could not be removed. Delete the manifest-cache folder in the Archivist plugin folder manually."* You can delete the folder yourself at any time; Archivist rebuilds it as needed.
+
+### Excluding local data from other sync tools
+
+Obsidian Sync leaves the cache and the other per-device files alone. Tools that sync or back up the whole vault folder (iCloud Drive, Syncthing, the Dropbox desktop app) copy everything in it, including `manifest-cache/`, `index.json`, `pending_changes.json` and `device.json`. To keep this data on one device, exclude the plugin folder, or at least `manifest-cache/`, on each device. The steps depend on the tool and its version; check its documentation. As a general guide:
+
+- **Syncthing:** add the path, relative to the shared folder, to its `.stignore` file, for example `.obsidian/plugins/archivist/manifest-cache`.
+- **Dropbox desktop app:** mark the folder as ignored. On macOS: `xattr -w com.dropbox.ignored 1 "<vault>/.obsidian/plugins/archivist/manifest-cache"`. Dropbox documents the equivalent commands for Windows and Linux.
+- **iCloud Drive:** iCloud has no exclusion list. Files and folders whose name ends in `.nosync` are not synced, but Archivist expects the folder to be called `manifest-cache`, so that does not apply here. The reliable option is to keep the vault outside iCloud Drive.
+
+Excluding `device.json` is recommended when the vault is synced this way: otherwise every device shares one device id and one designated flag.
+
 ## Disconnect and data retention
 
 - Clicking **Disconnect** in Archivist Settings:
   1. Calls Dropbox's `oauth2/token/revoke` endpoint to invalidate the token server-side.
   2. Clears the credentials from Obsidian's secret store by overwriting them with an empty value. (Obsidian's `SecretStorage` API has no per-secret delete operation as of version 1.11.4. The id `archivist-dropbox-tokens` therefore remains visible in **Settings → Secrets** until you remove it from there; the value is empty.)
-  3. Does **NOT** delete any backup data in your Dropbox — that is your data and your decision.
+  3. Clears the local manifest cache (`manifest-cache/`, see "Local data").
+  4. Does **NOT** delete any backup data in your Dropbox — that is your data and your decision.
 - If you want to delete your backup history, go to `/Apps/Archivist/` in Dropbox and delete it yourself. Archivist does not do this automatically.
 - Uninstalling the plugin does not delete your Dropbox backups.
 

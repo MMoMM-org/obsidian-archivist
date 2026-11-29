@@ -22,7 +22,7 @@ Archivist runs in the background, snapshots your Obsidian vault to Dropbox on a 
 
 - **Content-addressed storage**: identical files dedupe automatically. Renaming a 50 MB attachment costs zero new bytes.
 - **Hierarchical retention**: high-frequency snapshots in the last 24 h, daily for a month, monthly for years — without you tuning anything. A safety floor (`always_keep_n`, default 3) protects the most-recent snapshots even if you set the tier windows aggressively. Power-user commands *Preview retention (dry run)* and *Run retention now (delete)* let you inspect or force the prune flow on demand. For tier-by-tier details and tuning guidance, see [docs/operations/retention-guide.md](docs/operations/retention-guide.md).
-- **Local-first**: your tokens and indexes live in the vault. The plugin opens exactly three network hosts (listed below) and never phones home elsewhere.
+- **Local-first**: your Dropbox tokens live in Obsidian's encrypted secret store, and the local backup index and manifest cache live in the plugin folder on your device (see [PRIVACY.md](PRIVACY.md#local-data)). The plugin opens exactly three network hosts (listed below) and never phones home elsewhere.
 - **Standalone Restore CLI**: a zero-dependency Node script ships in every release. If the plugin or Obsidian ever goes south, you can still recover any file from your Dropbox folder using only `node`.
 
 ## A note of caution
@@ -118,7 +118,7 @@ Archivist stores your Dropbox **access token** and **refresh token** in Obsidian
 
 - **Don't share `data.json` or your vault's `.obsidian/` folder** with anyone — even though tokens aren't in there anymore, your settings, vault id, and per-device backup state still are.
 - **In-Obsidian threat model**: any other plugin running in the same Obsidian instance can read your token by calling `app.secretStorage.getSecret('archivist-dropbox-tokens')`. Obsidian does not isolate secrets per plugin. Only install plugins you trust.
-- **Multi-device sync**: Tokens are per-machine — each device authenticates separately, by design. Obsidian Sync replicates only `data.json` (settings + vault id), which is intentional. Other vault-syncing tools (iCloud, Syncthing, Dropbox Desktop) will replicate `.obsidian/plugins/obsidian-archivist/` files (the local backup index, the pending-changes queue) but **not** your tokens, since those live in your OS keychain.
+- **Multi-device sync**: Tokens are per-machine — each device authenticates separately, by design. Obsidian Sync replicates only `data.json` (settings + vault id), which is intentional. Other vault-syncing tools (iCloud, Syncthing, Dropbox Desktop) will replicate `.obsidian/plugins/archivist/` files (the local backup index, the pending-changes queue, the device file and the local manifest cache) but **not** your tokens, since those live in your OS keychain. [PRIVACY.md → Local data](PRIVACY.md#local-data) lists each file and how to exclude it.
 - **If you suspect a token leak**, click *Disconnect Dropbox* in Settings (this revokes the token server-side) and reconnect. You can also revoke from <https://www.dropbox.com/account/connected_apps>.
 - **If you sync the `Apps/Archivist/` folder locally** (e.g. via the Dropbox Desktop app's selective-sync) consider excluding it if disk space is tight — the backup data has nothing useful for live work, only for the standalone CLI's break-glass recovery.
 
