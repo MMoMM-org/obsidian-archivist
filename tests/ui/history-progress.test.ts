@@ -96,7 +96,7 @@ describe('createHistoryProgress', () => {
     clock.advance(PROGRESS_INTERVAL_MS);
 
     expect(writes.length).toBeLessThanOrEqual(2);
-    expect(writes.at(-1)).toEqual([100, 100]);
+    expect(writes[writes.length - 1]).toEqual([100, 100]);
   });
 
   it('stop() clears the trailing timer and nothing is written afterwards', () => {

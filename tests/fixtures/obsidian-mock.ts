@@ -976,7 +976,7 @@ export function makeMockEl(tag: string): MockEl {
     },
     _scrollTopWrites: [],
     get scrollTop() {
-      return el._scrollTopWrites.at(-1) ?? 0;
+      return el._scrollTopWrites[el._scrollTopWrites.length - 1] ?? 0;
     },
     set scrollTop(value: number) {
       el._scrollTopWrites.push(value);

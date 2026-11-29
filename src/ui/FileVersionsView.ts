@@ -9,8 +9,9 @@
 // Stale-async pattern (mirrors BackupBrowserView Fix 1 + Fix 3):
 //   - `_closed` flag flips true on onClose; every continuation bails
 //     before touching DOM after a close.
-//   - Selection captured BEFORE every await; if the user clicks another
-//     version mid-fetch, the in-flight handler bails on resume.
+//   - Each selection takes a generation token BEFORE every await; a newer
+//     selection, a note switch or a close bumps it, so a late fetch bails.
+//     Snapshot ids alone collide: one snapshot often holds both notes.
 //
 // Versions stream in through HistoryLoader (spec 003): rows are only ever
 // appended, so selection, focus and scroll survive each batch. A manifest
@@ -105,7 +106,8 @@ export class FileVersionsView extends ItemView {
   private versions: VersionEntry[] = [];
   /** snapshot_id → tier (from deps.tiersFor) for tier-tag rendering. */
   private tierByID: ReadonlyMap<string, SnapshotTier> = new Map();
-  private selectedSnapshotId: string | null = null;
+  /** Bumped by every selection, note switch and close; stale previews bail on it. */
+  private selectGen = 0;
   /** aria-selected on the version rows, keyed by snapshot id (#137). */
   private readonly rowSelection = new RowSelection();
   /**
@@ -227,6 +229,7 @@ export class FileVersionsView extends ItemView {
 
   onClose(): Promise<void> {
     this._closed = true;
+    this.selectGen++;
     this.loadAbort?.abort();
     this.progress?.stop();
     this._unloadActiveRenderChild();
@@ -267,10 +270,12 @@ export class FileVersionsView extends ItemView {
     this.progress?.stop();
     this.loadAbort = new AbortController();
     this.versions = [];
-    this.selectedSnapshotId = null;
+    this.selectGen++;
     this.rowSelection.clearRows();
     this.rowSelection.select(null);
     this.snapshotsListEl.empty();
+    this._unloadActiveRenderChild();
+    this._renderPreviewEmpty();
     this.snapshotsListEl.setAttribute('aria-busy', 'true');
     this.statusEl.empty();
     // Shown until the index total is known; the first count replaces it.
@@ -288,7 +293,7 @@ export class FileVersionsView extends ItemView {
     const listHadFocus = this.snapshotsListEl.contains(activeDocument.activeElement);
     const rows = batch.map((entry) => this._renderVersionRow(entry));
     this.versions.push(...batch);
-    if (!isFirst || batch.length === 0) return;
+    if (!isFirst) return;
     void this._selectVersion(batch[0]);
     // Never pull focus from elsewhere; only follow it when the user is already in the list.
     if (listHadFocus) rows[0].focus();
@@ -322,17 +327,8 @@ export class FileVersionsView extends ItemView {
     if (slash >= 0) {
       this.fileColEl.createEl('p', { text: path, cls: 'archivist-fv-file-path' });
     }
-    if (this.deps.vaultHasPath(path)) {
-      this.fileColEl.createEl('p', {
-        text: S.FILE_VERSIONS_LIVE_LABEL,
-        cls: 'archivist-fv-file-live',
-      });
-    } else {
-      this.fileColEl.createEl('p', {
-        text: S.FILE_VERSIONS_LIVE_MISSING,
-        cls: 'archivist-fv-file-live',
-      });
-    }
+    const live = this.deps.vaultHasPath(path) ? S.FILE_VERSIONS_LIVE_LABEL : S.FILE_VERSIONS_LIVE_MISSING;
+    this.fileColEl.createEl('p', { text: live, cls: 'archivist-fv-file-live' });
   }
 
   private _renderVersionRow(entry: VersionEntry): HTMLElement {
@@ -394,11 +390,10 @@ export class FileVersionsView extends ItemView {
   // -------------------------------------------------------------------------
 
   private async _selectVersion(entry: VersionEntry): Promise<void> {
-    const capturedId = entry.snapshot_id;
-    this.selectedSnapshotId = capturedId;
+    const gen = ++this.selectGen;
     // Only the previous and the new row change; rebuilding the list would
     // also detach the row that arrow-key navigation just focused.
-    this.rowSelection.select(capturedId);
+    this.rowSelection.select(entry.snapshot_id);
 
     this.previewColEl.empty();
     this.previewColEl.createEl('h3', { text: S.FILE_VERSIONS_COL_PREVIEW });
@@ -411,13 +406,12 @@ export class FileVersionsView extends ItemView {
 
     let bytes: Uint8Array;
     try {
-      bytes = await this.deps.restoreService.fetchContent(capturedId, entry.path);
+      bytes = await this.deps.restoreService.fetchContent(entry.snapshot_id, entry.path);
     } catch (err) {
-      if (this._closed || this.selectedSnapshotId !== capturedId) return;
-      this._renderPreviewError(err);
+      if (!this._isStale(gen)) this._renderPreviewError(err);
       return;
     }
-    if (this._closed || this.selectedSnapshotId !== capturedId) return;
+    if (this._isStale(gen)) return;
 
     this.previewColEl.empty();
     this.previewColEl.createEl('h3', { text: S.FILE_VERSIONS_COL_PREVIEW });
@@ -445,20 +439,21 @@ export class FileVersionsView extends ItemView {
         renderChild,
       );
     } catch (err) {
-      if (this._closed || this.selectedSnapshotId !== capturedId) {
-        this._unloadActiveRenderChild();
-        return;
-      }
-      this._unloadActiveRenderChild();
-      this._renderPreviewError(err);
+      this._releaseRenderChild(renderChild);
+      if (!this._isStale(gen)) this._renderPreviewError(err);
       return;
     }
-    if (this._closed || this.selectedSnapshotId !== capturedId) {
-      this._unloadActiveRenderChild();
-      return;
-    }
-
+    if (this._isStale(gen)) return this._releaseRenderChild(renderChild);
     this._renderPreviewActions(entry);
+  }
+
+  private _isStale(gen: number): boolean {
+    return this._closed || gen !== this.selectGen;
+  }
+
+  /** A newer preview may own the slot by now; only unload the child if it is still current. */
+  private _releaseRenderChild(child: MarkdownRenderChild): void {
+    if (this._activeRenderChild === child) this._unloadActiveRenderChild();
   }
 
   private _unloadActiveRenderChild(): void {

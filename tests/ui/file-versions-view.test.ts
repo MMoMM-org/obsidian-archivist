@@ -6,8 +6,9 @@
 //     selection / focus / scroll stay, arrow keys reach appended rows.
 //   - The progress line, aria-busy, and the empty / partial / error states.
 //   - Abort on path switch or close: late events change nothing.
-//   - Stale-async bailout: when selectedSnapshotId changes mid-fetch,
-//     the in-flight handler does not touch the DOM.
+//   - Stale-async bailout: a newer selection, a note switch or a close
+//     makes the in-flight preview bail, even for the same snapshot id.
+//   - A note switch drops the old preview and its Restore buttons.
 //   - Restore-in-place button instantiates ConfirmRestoreModal with the
 //     correct path / timestamp / size / missingDirs payload.
 
@@ -48,6 +49,7 @@ import { formatBytes } from '../../src/ui/FileHistoryModal';
 import { S } from '../../src/ui/strings';
 import { formatSnapshotTimestamp } from '../../src/ui/format';
 import * as ModalMock from '../../src/ui/ConfirmRestoreModal';
+import * as PreviewPaneMock from '../../src/ui/PreviewPane';
 
 const PATH = 'notes/a.md';
 const T1 = '2026-04-26T10:00:00Z';
@@ -702,6 +704,105 @@ describe('FileVersionsView stale-async bailout', () => {
     // contentEl was emptied in onClose; the resolved fetch must NOT have
     // re-populated the preview column.
     expect(h.contentEl.children.length).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Note switch — the old note's preview never reaches the new note's view
+// ---------------------------------------------------------------------------
+
+describe('FileVersionsView note switch', () => {
+  const PATH_B = 'notes/b.md';
+  const shared = makeSnapshot('m1', T1);
+  /** One snapshot holding both notes: its id is the newest version of each. */
+  const bothNotes = (): Promise<SnapshotManifest> => Promise.resolve(makeManifest('m1', T1, {
+    files: { [PATH]: { hash: 'ha', size: 100, mtime: 1 }, [PATH_B]: { hash: 'hb', size: 200, mtime: 1 } },
+  }));
+
+  function previewOf(h: Harness): MockEl {
+    return findByClass(h.contentEl, 'archivist-fv-preview')!;
+  }
+
+  function restoreLabels(h: Harness): string[] {
+    return findAllByClass(previewOf(h), 'archivist-fv-preview-actions')
+      .flatMap((actions) => actions.children.map((b) => String(b.attrs['aria-label'])));
+  }
+
+  /** Open PATH on a DeferredSource and let its one version load and render. */
+  async function loadedOnA(): Promise<{ h: Harness; source: DeferredSource }> {
+    const source = new DeferredSource();
+    const h = await openView(makeDeps({ historyLoader: loaderOver(source) }));
+    source.indexLoads[0].resolve([shared]);
+    await flush();
+    source.deliver(shared);
+    await flush();
+    expect(restoreLabels(h)).toHaveLength(2);
+    return { h, source };
+  }
+
+  it('a late fetch for the same snapshot id on the old note renders nothing', async () => {
+    const fetches: Array<{ path: string; gate: Deferred<Uint8Array> }> = [];
+    const fetchContent = vi.fn((_id: string, path: string) => {
+      const gate = deferred<Uint8Array>();
+      fetches.push({ path, gate });
+      return gate.promise;
+    });
+    const renderPreview = vi.mocked(PreviewPaneMock.renderPreview);
+    renderPreview.mockClear();
+    const h = await openView(makeDeps({ historyLoader: history([shared], bothNotes), restoreService: { fetchContent } }));
+    expect(fetches.map((f) => f.path)).toEqual([PATH]);
+
+    void h.view.setState({ path: PATH_B }, undefined);
+    await flush();
+    expect(fetches.map((f) => f.path)).toEqual([PATH, PATH_B]);
+    fetches[1].gate.resolve(new Uint8Array([2]));
+    await flush();
+    fetches[0].gate.resolve(new Uint8Array([1]));
+    await flush();
+
+    expect(renderPreview.mock.calls.map((call) => call[3])).toEqual([PATH_B]);
+    const labels = restoreLabels(h);
+    expect(labels).toHaveLength(2);
+    labels.forEach((label) => expect(label).toContain('b.md'));
+    labels.forEach((label) => expect(label).not.toContain('a.md'));
+  });
+
+  it('a stale render finishing late does not unload the new note preview', async () => {
+    const renderPreview = vi.mocked(PreviewPaneMock.renderPreview);
+    const firstRender = deferred<undefined>();
+    renderPreview.mockReturnValueOnce(firstRender.promise);
+    const h = await openView(makeDeps({ historyLoader: history([shared], bothNotes) }));
+
+    void h.view.setState({ path: PATH_B }, undefined);
+    await flush();
+    const active = (h.view as unknown as { _activeRenderChild: { _unloaded: boolean } | null })._activeRenderChild;
+    firstRender.resolve(undefined);
+    await flush();
+
+    expect(active).not.toBeNull();
+    expect(active?._unloaded).toBe(false);
+  });
+
+  it('a switch while the new index loads drops the old preview and its Restore buttons', async () => {
+    const { h } = await loadedOnA();
+
+    void h.view.setState({ path: PATH_B }, undefined);
+    await flush();
+
+    expect(findByClass(previewOf(h), 'archivist-fv-preview-actions')).toBeUndefined();
+    expect(textOf(previewOf(h))).toContain(S.FILE_VERSIONS_NO_SELECTION);
+  });
+
+  it('an index error on the new note leaves no Restore buttons in the preview', async () => {
+    const { h, source } = await loadedOnA();
+
+    void h.view.setState({ path: PATH_B }, undefined);
+    await flush();
+    source.indexLoads[1].reject(new Error('index unreachable'));
+    await flush();
+
+    expect(findByClass(h.list, 'archivist-error')?.textContent).toBe('index unreachable');
+    expect(findAllByClass(previewOf(h), 'archivist-fv-preview-actions')).toHaveLength(0);
   });
 });
 
