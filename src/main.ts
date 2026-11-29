@@ -45,6 +45,7 @@ import { registerDevModalPreviews } from './dev/ModalPreview';
 import { ArchivistSettingTab } from './ui/SettingsTab';
 import { BackupBrowserView, BACKUP_BROWSER_VIEW_TYPE } from './ui/BackupBrowserView';
 import { FileHistoryModal } from './ui/FileHistoryModal';
+import { createFileHistoryOpener } from './ui/fileHistoryOpener';
 import { FileVersionsView, FILE_VERSIONS_VIEW_TYPE } from './ui/FileVersionsView';
 import { sha256hex } from './infra/Hasher';
 import { slugifyVaultName } from './util/paths';
@@ -1173,6 +1174,31 @@ export default class ArchivistPlugin extends Plugin {
     registerBackupNowCommand({ plugin: this, fsm, notify });
     registerDevModalPreviews({ plugin: this });
     registerOpenBackupBrowserCommand({ plugin: this, onOpen: openBrowser });
+    // Show history: delayed notice, modal on completion, error toast (spec 003, ADR-7).
+    const openFileHistory = createFileHistoryOpener({
+      historyLoader,
+      tiersFor,
+      openModal: async (path, entries, getTier) => {
+        const stat = await vaultAdapter.stat(path).catch(() => null);
+        new FileHistoryModal(this.app, {
+          currentPath: path,
+          entries,
+          restoreService,
+          restoreOperations,
+          vaultInfo: {
+            exists: stat !== null,
+            size: stat?.size ?? 0,
+            mtime: stat?.mtime ?? 0,
+          },
+          vaultHasPath,
+          getTier,
+          notify,
+        }).open();
+      },
+      notify,
+      logger: this.logger,
+      register: (fn) => this.register(fn),
+    });
     registerShowHistoryCommand({
       plugin: this,
       currentFileProvider: () => {
@@ -1180,43 +1206,7 @@ export default class ArchivistPlugin extends Plugin {
           .getActiveFile?.();
         return active?.path ?? null;
       },
-      onOpen: (path: string) => {
-        this.logger.info('show_history_command', { path });
-        // Async fetch of the snapshot chain + per-path version list, then
-        // open the modal. Errors fall back to a toast — the modal itself
-        // doesn't have a "loading failed" state and we'd rather not show an
-        // empty modal on a broken cache.
-        void (async (): Promise<void> => {
-          try {
-            const snapshots = await manifestCache.listSnapshotsNewestFirst();
-            const manifests = await manifestCache.loadManifestsForHistory(
-              snapshots.map((s) => s.id),
-            );
-            const entries = restoreService.listVersionsForPath(path, manifests);
-            const stat = await vaultAdapter.stat(path).catch(() => null);
-            const tiers = tiersFor(snapshots);
-            new FileHistoryModal(this.app, {
-              currentPath: path,
-              entries,
-              restoreService,
-              restoreOperations,
-              vaultInfo: {
-                exists: stat !== null,
-                size: stat?.size ?? 0,
-                mtime: stat?.mtime ?? 0,
-              },
-              vaultHasPath,
-              getTier: (id) => tiers.get(id) ?? null,
-              notify,
-            }).open();
-          } catch (err) {
-            this.logger.warn('show_history_command_failed', {
-              error: err instanceof Error ? err.message : String(err),
-            });
-            notify(S.TOAST_ERROR_GENERIC);
-          }
-        })();
-      },
+      onOpen: (path: string) => { void openFileHistory(path); },
     });
     registerRepairCommands({
       plugin: this,

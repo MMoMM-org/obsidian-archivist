@@ -394,6 +394,8 @@ export const S = {
   FILE_VERSIONS_NO_SELECTION: 'Select a version to preview.',
   FILE_VERSIONS_PROGRESS: (checked: number, total: number): string =>
     `Checked ${checked} of ${total} snapshot${total === 1 ? '' : 's'}…`,
+  // Show history command: persistent notice while versions are collected (spec 003, PRD F4.1).
+  HISTORY_COLLECTING: 'Collecting versions…',
   FILE_VERSIONS_PARTIAL: (failed: number): string =>
     `${failed} snapshot${failed === 1 ? '' : 's'} could not be read.`,
   FILE_VERSIONS_LIVE_LABEL: 'Live vault',
