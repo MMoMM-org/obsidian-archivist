@@ -47,6 +47,8 @@
 | 2026-11-29 | Disconnect clears the local cache; clear button always visible | User choice (review SEC-003, COMPAT-003). New PRD criterion F6.7; F6.1 changed to any connection state. |
 | 2026-11-29 | Second validation after review → fixes applied | Design gaps closed: a commit racing an in-flight index load now invalidates instead of appending (was lost until retention/restart); duplicate-id guard on append; failed backups invalidate the index; onVaultIdChanged fires on every saveVaultId (incl. regeneration in checkConsistency); hash-set check memoized per manifest/entry pair. Doc drift fixed: counts (39 PRD / 42 EARS / ADR-1–10), stale EARS wording (clear, field list), backup arrows, show-history abort + 60 s deadline, directory map and boundaries, BackupProgress path. |
 | 2026-11-29 | Reset only via a settings button (Advanced, with confirm), no command | User choice. Diagnostics shows count and size. |
+| 2026-11-29 | Re-authentication with a different Dropbox account clears the local manifest cache | User choice at phase 3 validation (drift D2): compare the account email in the OAuth callback and call clearAll() when it changes; same account keeps the cache. Extends ADR-9 beyond disconnect. |
+| 2026-11-29 | Partial-clear notice is count-free | A failed listing reports failed=1 as an unknown count, so the notice names the folder without a number (T3.5). |
 
 ## Context
 

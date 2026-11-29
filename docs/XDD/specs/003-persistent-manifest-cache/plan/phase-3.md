@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: UI and wiring"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 3
 ---
@@ -76,10 +76,10 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
      - **Loader:** construct one `HistoryLoader` and pass it to the `FileVersionsView` deps and to show history.
   4. Validate: all tests; lint; typecheck; build
   5. Success:
-     - [ ] Cache persists in the plugin folder only `[ref: PRD/F1.3]`
-     - [ ] Local backups keep the cache and need no index download `[ref: PRD/F2.3]` `[ref: PRD/F2.5]`
-     - [ ] Adoption cannot reuse another vault's copies `[ref: PRD/F5.4]`
-     - [ ] Disconnect clears the cache `[ref: PRD/F6.7]`
+     - [x] Cache persists in the plugin folder only `[ref: PRD/F1.3]`
+     - [x] Local backups keep the cache and need no index download `[ref: PRD/F2.3]` `[ref: PRD/F2.5]`
+     - [x] Adoption cannot reuse another vault's copies `[ref: PRD/F5.4]`
+     - [x] Disconnect clears the cache `[ref: PRD/F6.7]`
 
   - **Carried over from phase 2 validation:** `applyCommittedSnapshot` persists its seed without waiting for the identity check, so on the very first commit (no `meta.json`) the seed is wasted by the first reset. Either gate the persist on `disk.ready()` here, or accept it with a comment.
 
@@ -116,13 +116,13 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
      - rewrite the `historyCache` test helper and its call sites.
   4. Validate: UI tests including the existing #137/#138 tests; lint; typecheck; `src/ui/FileVersionsView.ts` stays at or below 571 lines
   5. Success:
-     - [ ] First versions visible early, newest selected `[ref: PRD/F3.1]` (timing verified in the T4.3 live check)
-     - [ ] Append-only with stable selection, focus and scroll `[ref: PRD/F3.2]`
-     - [ ] Arrow keys reach appended rows `[ref: PRD/F3.3]`
-     - [ ] Calm progress announcement `[ref: PRD/F3.4]`
-     - [ ] Correct loading, empty and partial states `[ref: PRD/F3.5]` `[ref: PRD/F3.6]` `[ref: PRD/F3.7]`
-     - [ ] Renames shown correctly in later batches `[ref: PRD/F3.8]`
-     - [ ] Abort on note switch or close `[ref: PRD/F3.9]`
+     - [x] First versions visible early, newest selected `[ref: PRD/F3.1]` (timing verified in the T4.3 live check)
+     - [x] Append-only with stable selection, focus and scroll `[ref: PRD/F3.2]`
+     - [x] Arrow keys reach appended rows `[ref: PRD/F3.3]`
+     - [x] Calm progress announcement `[ref: PRD/F3.4]`
+     - [x] Correct loading, empty and partial states `[ref: PRD/F3.5]` `[ref: PRD/F3.6]` `[ref: PRD/F3.7]`
+     - [x] Renames shown correctly in later batches `[ref: PRD/F3.8]`
+     - [x] Abort on note switch or close `[ref: PRD/F3.9]`
 
 - [x] **T3.3 Show history via HistoryLoader** `[activity: frontend-ui]`
 
@@ -141,9 +141,9 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
      - then remove `ManifestCache.loadManifestsForHistory` and its tests, since no callers remain.
   4. Validate: tests; lint; typecheck
   5. Success:
-     - [ ] Progress notice during long collection `[ref: PRD/F4.1]`
-     - [ ] Warm cache opens without downloads `[ref: PRD/F4.2]` (end to end in T4.2)
-     - [ ] Errors replace the notice, no empty modal `[ref: PRD/F4.3]`
+     - [x] Progress notice during long collection `[ref: PRD/F4.1]`
+     - [x] Warm cache opens without downloads `[ref: PRD/F4.2]` (end to end in T4.2)
+     - [x] Errors replace the notice, no empty modal `[ref: PRD/F4.3]`
 
   - **Carried over from phase 2 validation:** `ManifestFetch` throws a `PathError` whose message embeds the parse error text, which can quote vault paths. The show-history and view catch paths must log by `errCode` only, never `message`.
 
@@ -164,22 +164,22 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
        - confirm: it is called.
      - **Notices:**
        - main.ts wiring: `clear()` calls `clearAll()` and shows `S.MANIFEST_CACHE_CLEARED`;
-       - with `failed > 0` it shows `S.MANIFEST_CACHE_CLEAR_PARTIAL(failed)`, naming the folder.
+       - with `failed > 0` it shows `S.MANIFEST_CACHE_CLEAR_PARTIAL` (count-free since T3.5), naming the folder.
        - disconnect: when `disconnectWithCacheClear` returns `failed > 0`, main.ts shows the same partial notice (moved here from T3.1, SDD Error Handling "shown like a partial clear").
      - **Fixtures:** all nine settings test fixtures gain the required `manifestCache` stub.
   3. Implement:
      - the required `manifestCache: { clear(): Promise<void> }` in `SettingsContext`;
      - the action row;
      - main.ts wiring with the notice;
-     - strings `MANIFEST_CACHE_CLEAR_*`, `MANIFEST_CACHE_CLEARED` and `MANIFEST_CACHE_CLEAR_PARTIAL(n)`, plus search aliases.
+     - strings `MANIFEST_CACHE_CLEAR_*`, `MANIFEST_CACHE_CLEARED` and `MANIFEST_CACHE_CLEAR_PARTIAL`, plus search aliases.
   4. Validate: tests; lint; typecheck, including an ad-hoc test typecheck for the nine fixtures
   5. Success:
-     - [ ] Button always visible with explanation `[ref: PRD/F6.1]`
-     - [ ] Confirm with Cancel default; cancel is a no-op `[ref: PRD/F6.2]` `[ref: PRD/F6.4]`
-     - [ ] Success and partial notices `[ref: PRD/F6.3]` `[ref: PRD/F6.6]`
-     - [ ] Disconnect shows the partial notice when the cache clear partly fails `[ref: PRD/F6.7]` `[ref: SDD/Error Handling]`
+     - [x] Button always visible with explanation `[ref: PRD/F6.1]`
+     - [x] Confirm with Cancel default; cancel is a no-op `[ref: PRD/F6.2]` `[ref: PRD/F6.4]`
+     - [x] Success and partial notices `[ref: PRD/F6.3]` `[ref: PRD/F6.6]`
+     - [x] Disconnect shows the partial notice when the cache clear partly fails `[ref: PRD/F6.7]` `[ref: SDD/Error Handling]`
 
-- [ ] **T3.5 Diagnostics lines** `[activity: frontend-ui]`
+- [x] **T3.5 Diagnostics lines** `[activity: frontend-ui]`
 
   1. Prime: `[ref: SDD/Interface Specifications; DiagnosticsModal]`; `src/ui/DiagnosticsModal.ts` l.40, l.88-142; `tests/ui/diagnostics-modal.test.ts` (l.46, l.85)
   2. Test:
@@ -193,11 +193,11 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
   3. Implement: extend `DiagnosticsInput.manifestCache`, and feed it from `getStats()` + `await getDiskStats()` in main.ts.
   4. Validate: tests; lint; typecheck
   5. Success:
-     - [ ] Saved count and size reported `[ref: PRD/F7.1]`
-     - [ ] Session source counts reported `[ref: PRD/F7.2]`
-     - [ ] Metadata only `[ref: PRD/F7.3]`
+     - [x] Saved count and size reported `[ref: PRD/F7.1]`
+     - [x] Session source counts reported `[ref: PRD/F7.2]`
+     - [x] Metadata only `[ref: PRD/F7.3]`
 
-- [ ] **T3.6 Phase Validation** `[activity: validate]`
+- [x] **T3.6 Phase Validation** `[activity: validate]`
 
   - Run `npm test`, `npm run lint`, `npm run typecheck`, `npm run build`.
   - Grep `src/` and `tests/` for `invalidate()` and `loadManifestsForHistory`; none may remain.

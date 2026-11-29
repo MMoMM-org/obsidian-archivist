@@ -792,14 +792,14 @@ sequenceDiagram
    - drops the index, memory and the in-flight references (running promises still settle for their callers);
    - bumps the cache generation, so loads that started before the clear neither remember nor persist their result;
    - calls `store.clear(identity)`, which runs through the store queue after any queued writes, deletes the files (meta.json last) and writes a fresh stamp, so the folder is immediately usable again.
-3. main.ts shows `S.MANIFEST_CACHE_CLEARED`, or `S.MANIFEST_CACHE_CLEAR_PARTIAL(failed)` naming the folder for manual deletion.
+3. main.ts shows `S.MANIFEST_CACHE_CLEARED`, or `S.MANIFEST_CACHE_CLEAR_PARTIAL` (count-free, since a failed listing reports an unknown count) naming the folder for manual deletion.
 
 #### Secondary Flow: Backup commits on this device
 1. `runFull`/`runIncremental` return `{ filesWritten, committed?: { entry, manifest, indexRebuilt } }`.
 2. If `committed` is set and the index was not rebuilt, main.ts calls `applyCommittedSnapshot(entry, manifest)`: the cached index (if loaded) gains the entry, memory and disk gain the manifest. No index download follows.
 3. If the commit self-healed the index (`indexRebuilt`), main.ts calls `invalidateIndex()`: the rebuild already invalidated through the shared holder, but the entry is appended after the rebuild, so an index load could land in between.
-5. If the backup run throws after the index append (HEAD, LocalIndex or cursor step failed), the catch path calls `invalidateIndex()`, because the cache cannot know whether the entry reached the index.
-4. A no-change run (`committed` absent) touches nothing.
+4. If the backup run throws after the index append (HEAD, LocalIndex or cursor step failed), the catch path calls `invalidateIndex()`, because the cache cannot know whether the entry reached the index.
+5. A no-change run (`committed` absent) touches nothing.
 
 
 ### Error Handling
@@ -814,7 +814,7 @@ sequenceDiagram
 - **A manifest hangs** (retry pause, stuck adapter): after `itemTimeoutMs` (30 s) it counts as failed and the load continues; a disk read slower than 3 s is a miss.
 - **Invalid snapshot id** (from a manipulated `parent_id` or index entry): the store treats it as absent; the Dropbox path keeps throwing as today via `snapshotPath()`.
 - **Dropbox disconnect:** `clearAll()` runs after the tokens are cleared; a failure is logged by code and shown like a partial clear.
-- **Clear fails partially:** a notice with the failed count. The remaining files are re-checked on next use (identity stamp + index check), so they cannot be served wrongly.
+- **Clear fails partially:** a count-free notice naming the folder (a failed listing makes the count unknown). The remaining files are re-checked on next use (identity stamp + index check), so they cannot be served wrongly.
 - **Abort** (note switch, view closed): no new loads start. Running ones finish and are cached; no events are emitted after abort.
 
 ### Complex Logic (if applicable)
@@ -938,7 +938,8 @@ stateDiagram-v2
     - `manifest_cache_identity_reset {}`;
     - `manifest_cache_cleared {failed, code?}` (`code` when the clear itself failed);
     - `manifest_cache_disabled {code}`;
-    - `manifest_cache_reconcile_failed {code}`.
+    - `manifest_cache_reconcile_failed {code}`;
+    - `manifest_cache_commit_failed {code}` (applying a committed run to the cache threw; the index is dropped and the backup outcome is unchanged).
   - Errors are logged by code only through one helper, `errCode(err: unknown): string` (`err.code ?? err.name ?? 'unknown'`). The Error object, its message and any `path` field are never passed to the logger (adapter errors carry the absolute plugin-folder path).
   - The existing `show_history_command {path}` info log loses its `path` field when the flow moves to `fileHistoryOpener.ts`.
   - `docs/troubleshooting.md` (log prefixes, l.158-165) is updated with the renamed and new events.
@@ -1008,6 +1009,7 @@ stateDiagram-v2
 
 - [x] ADR-9 **Disconnect clears the local cache:** the Dropbox disconnect flow calls `clearAll()`; the clear button is always visible (PRD F6.1).
   - Rationale: a user who disconnects to revoke access should not keep deleted-note names on disk.
+  - Re-authentication with a different Dropbox account also clears the cache (added at phase 3 validation). Both emails must be known; if the new account email cannot be fetched the cache is kept, and the stored email stays empty, so a later switch is not detected until a disconnect or manual clear.
   - Trade-offs: reconnecting re-downloads manifests once.
   - User confirmed: 2026-11-29
 
@@ -1087,7 +1089,7 @@ stateDiagram-v2
 - [ ] WHILE an index load is in flight, WHEN a local commit is applied, THE SYSTEM SHALL invalidate the index instead of appending, so the committed snapshot cannot be lost.
 - [ ] IF the committed id is already in the cached index, THEN THE SYSTEM SHALL NOT append it again.
 - [ ] IF a backup run fails after its index append, THEN THE SYSTEM SHALL invalidate the index.
-- [ ] IF some files cannot be removed, THEN THE SYSTEM SHALL show a partial-failure notice with the count and the folder.
+- [ ] IF some files cannot be removed, THEN THE SYSTEM SHALL show a partial-failure notice naming the folder.
 - [ ] WHEN Dropbox is disconnected, THE SYSTEM SHALL clear the local manifest cache.
 - [ ] WHILE a history load runs during a clear, THE SYSTEM SHALL let it complete from Dropbox without an error.
 
