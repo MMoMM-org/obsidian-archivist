@@ -103,6 +103,7 @@ Documents the new local data and proves the whole flow end to end.
       - first rows < 5 s cold for a recently changed note;
       - `parse_ms_max` and `longest_task_ms` ≤ ~50 ms;
       - `first_preview_ms` recorded.
+      - note: for Dropbox downloads `parse_ms_max` excludes the JSON text parse (done inside `DropboxClient.downloadJson`); disk loads are fully timed.
     - **Diagnostics:** shows the saved count and size.
   - Record unverified acceptance gates in the README: the timing targets (live run only), Obsidian Sync not syncing `manifest-cache/` (user-confirmed), and the real adapter semantics (T1.1 probe).
   - Update the spec README phase to Ready for implementation close-out. `[ref: SDD/Quality Requirements]` `[ref: PRD/Success Metrics]`
