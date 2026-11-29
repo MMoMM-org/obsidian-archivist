@@ -8,8 +8,8 @@ import {
   HistoryLoader,
   type HistoryLoadHandlers,
   type HistorySource,
-  type ManifestSource,
 } from '../../src/services/HistoryLoader';
+import type { ManifestSource } from '../../src/services/ManifestCache';
 import type { VersionEntry } from '../../src/services/RestoreService';
 import type { SnapshotIndexEntry } from '../../src/model/SnapshotIndex';
 import type { FileEntry, RenameEntry, SnapshotManifest } from '../../src/model/Manifest';

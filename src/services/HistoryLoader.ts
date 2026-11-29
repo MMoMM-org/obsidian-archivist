@@ -19,11 +19,9 @@
 import type { Logger } from '../infra/Logger';
 import type { SnapshotManifest } from '../model/Manifest';
 import type { SnapshotIndexEntry } from '../model/SnapshotIndex';
+import type { ManifestSource } from './ManifestCache';
 import type { VersionEntry } from './RestoreService';
 import { VersionWalker } from './VersionWalker';
-
-/** Which tier served a manifest. Mirrors ManifestCache's `ManifestSource` (structural match). */
-export type ManifestSource = 'memory' | 'disk' | 'dropbox';
 
 export interface HistoryLoadHandlers {
   /** Index loaded; tiers can be computed. Fires once, before any version. */
