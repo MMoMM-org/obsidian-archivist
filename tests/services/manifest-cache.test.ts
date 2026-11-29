@@ -376,6 +376,12 @@ describe('ManifestCache tiers', () => {
       (b) => tampered(b, tamper),
       'mismatch',
     ]),
+    // Every listed hash is still present, so only the set-size check catches this.
+    [
+      'an extra file whose hash is not in blob_hashes',
+      (b) => tampered(b, (m) => { m.files['c.md'] = { hash: 'h-extra', size: 3, mtime: 0 }; }),
+      'mismatch',
+    ],
     ['unparsable text', () => '{"schema_version":"1.0","id":', 'corrupt'],
     ['schema-invalid JSON', (b) => JSON.stringify({ ...b, files: { 'a.md': { hash: 1 } } }), 'corrupt'],
   ];
