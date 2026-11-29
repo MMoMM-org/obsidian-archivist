@@ -916,7 +916,7 @@ describe('ManifestCache identity', () => {
     expect(h.getIdentity).toHaveBeenCalledTimes(1);
   });
 
-  it('an identity reset clears memory and bumps the generation', async () => {
+  it('an identity reset drops the old identity from memory and the disk, and bumps the generation', async () => {
     const s = snap(ID_FULL);
     const h = setup({ snaps: [s], persistence: true });
     await h.cache.loadManifest(ID_FULL);
@@ -924,14 +924,75 @@ describe('ManifestCache identity', () => {
 
     h.identity.current = { vaultPrefix: PREFIX, vaultId: 'vid-2' }; // adoption
     h.cache.invalidateIndex();
-    const raced = await h.cache.loadManifestWithSource(ID_FULL); // its gen predates the reset
+    const gate = h.dropbox.holdIndex();
+    const raced = h.cache.loadManifestWithSource(ID_FULL); // captures the generation before the reset
+    await gate.reached;
+    await vi.waitFor(() => expect(logged(h.logger, 'manifest_cache_identity_reset')).toEqual([{}]));
+    expect(h.cache.getStats().memoryEntries).toBe(0); // the old identity's copy is gone
+
+    h.cache.invalidateIndex(); // a second, unrelated bump: the reset alone no longer explains the generation
+    gate.release();
+    expect((await raced).source).toBe('dropbox');
     await h.cache.whenIdle();
 
-    expect(raced.source).toBe('dropbox');
-    expect(logged(h.logger, 'manifest_cache_identity_reset')).toEqual([{}]);
     expect(h.cache.getStats().memoryEntries).toBe(0);
     expect(await folderFiles(h.adapter)).toEqual([META_PATH]);
     expect(h.adapter.peekFile(META_PATH)).toBe(stampOf(h.identity.current));
+  });
+
+  it('a cold-start reset keeps a preview load concurrent with a history load cacheable (one download)', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s], persistence: true, stamp: false });
+    const gate = h.dropbox.holdIndex();
+    const history = h.cache.loadManifestsForHistory([ID_FULL]);
+    await gate.reached;
+    const preview = h.cache.loadManifest(ID_FULL);
+
+    gate.release();
+    const [[fromHistory], fromPreview] = await Promise.all([history, preview]);
+    await h.cache.whenIdle();
+
+    expect(fromPreview).toBe(fromHistory);
+    expect(h.dropbox.snapshotDownloads()).toBe(1);
+    expect(h.cache.getStats().memoryEntries).toBe(1);
+    expect(await folderFiles(h.adapter)).toEqual([filePath(ID_FULL), META_PATH].sort());
+    expect(await sourceOf(h.cache, ID_FULL)).toBe('memory');
+  });
+
+  it('a cold-start history load without a pre-warmed index warms memory and disk', async () => {
+    const snaps = [snap(ID_FULL), snap(ID_INC, { parent: ID_FULL })];
+    const h = setup({ snaps, persistence: true, stamp: false });
+
+    expect(await h.cache.loadManifestsForHistory([ID_FULL, ID_INC])).toHaveLength(2);
+    await h.cache.whenIdle();
+
+    expect(logged(h.logger, 'manifest_cache_identity_reset')).toEqual([{}]);
+    expect(h.cache.getStats().memoryEntries).toBe(2);
+    expect(await folderFiles(h.adapter)).toEqual([filePath(ID_FULL), filePath(ID_INC), META_PATH].sort());
+  });
+
+  it('a cold-start pinned load whose own identity check reset is remembered and persisted', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s], persistence: true, stamp: false });
+
+    expect(await sourceOf(h.cache, ID_FULL, s.entry)).toBe('dropbox');
+    await h.cache.whenIdle();
+
+    expect(logged(h.logger, 'manifest_cache_identity_reset')).toEqual([{}]);
+    expect(h.cache.getStats().memoryEntries).toBe(1);
+    expect(await folderFiles(h.adapter)).toEqual([filePath(ID_FULL), META_PATH].sort());
+  });
+
+  it('an index load concurrent with a pinned load joins its running identity check', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s], persistence: true, stamp: false });
+    const ensureIdentity = vi.spyOn(h.store, 'ensureIdentity');
+
+    await Promise.all([sourceOf(h.cache, ID_FULL, s.entry), h.cache.ensureIndexLoaded()]);
+    await h.cache.ensureIndexLoaded();
+
+    expect(ensureIdentity).toHaveBeenCalledTimes(1);
+    expect(h.dropbox.indexDownloads()).toBe(1); // the index was kept despite the reset
   });
 
   it('an identity change between two loads: old memory entries are not served and are re-downloaded', async () => {

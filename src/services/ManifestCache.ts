@@ -13,7 +13,8 @@
 //   - Each load captures the cache generation at start; if invalidateIndex,
 //     clearAll or an identity reset happened meanwhile, its result is returned
 //     but neither remembered nor persisted, and a stale index is not kept
-//     (ADR-10).
+//     (ADR-10). A load whose only bump is the reset of the identity check it
+//     awaited (cold start) adopts the new generation: it read no disk before.
 //   - Every fresh index load checks the disk identity stamp before any disk
 //     read and reconciles: memory drops unlisted ids synchronously, the disk
 //     in the background (ManifestDiskTier, ADR-4). A failing identity check
@@ -26,21 +27,17 @@
 // Satisfies the RestoreService.ManifestLoader contract so RestoreService can
 // be wired either to a fixture loader (tests) or to a cache (production).
 
-import { PathError } from '../model/Errors';
 import type { SnapshotManifest } from '../model/Manifest';
 import { parseSnapshotManifest } from '../model/Manifest';
 import type { SnapshotIndex, SnapshotIndexEntry } from '../model/SnapshotIndex';
-import { parseSnapshotIndex } from '../model/SnapshotIndex';
 import type { Logger } from '../infra/Logger';
-import { snapshotPath, snapshotIndexPath } from '../util/paths';
 import { ManifestDiskTier, type DiskPersistence } from './ManifestDiskTier';
+import { fetchManifest, fetchSnapshotIndex, type DropboxReader } from './ManifestFetch';
 import { matchesEntry } from './ManifestMatch';
 import type { ManifestLoader } from './RestoreService';
 import { WeightedLru } from './WeightedLru';
 
-export interface DropboxReader {
-  downloadJson<T>(path: string, opts?: { isManifestEndpoint?: boolean }): Promise<T>;
-}
+export type { DropboxReader };
 
 export interface ManifestCacheDeps {
   dropbox: DropboxReader;
@@ -62,6 +59,9 @@ interface SourcedManifest {
 interface LoadedIndex {
   index: SnapshotIndex;
   byId: Map<string, SnapshotIndexEntry>;
+  /** Generation the download started under, and +1 when its own identity check reset. */
+  startGen: number;
+  settledGen: number;
 }
 
 export interface ManifestCacheStats {
@@ -132,8 +132,10 @@ export class ManifestCache implements ManifestLoader {
 
   /** `entry` pins the index entry the caller already holds (HistoryLoader); otherwise it comes from the current index. */
   async loadManifestWithSource(id: string, entry?: SnapshotIndexEntry): Promise<SourcedManifest> {
-    const gen = this.generation; // before the index await, so a clear during it counts (ADR-10)
-    const resolved = entry ?? (await this.loadIndex()).byId.get(id) ?? null;
+    const startGen = this.generation; // before the index await, so a clear during it counts (ADR-10)
+    const loaded = entry ? null : await this.loadIndex();
+    const gen = loaded?.startGen === startGen ? this.adoptable(startGen, loaded.settledGen) : startGen;
+    const resolved = entry ?? loaded?.byId.get(id) ?? null;
     const hit = this.memoryHit(id, resolved);
     if (hit) return hit;
     // Sharing is keyed by id only: a caller pinning another entry joins the running load (SDD example).
@@ -269,22 +271,11 @@ export class ManifestCache implements ManifestLoader {
 
   /** Identity check and download run in parallel; the index is kept only if no other generation started. */
   private async downloadIndex(gen: number): Promise<LoadedIndex> {
-    const t0 = Date.now();
-    const [identity, raw] = await Promise.all([
-      this.disk.check(),
-      this.deps.dropbox.downloadJson(snapshotIndexPath(this.deps.vaultPrefix)),
-    ]);
-    const t1 = Date.now();
-    const index = parseSnapshotIndex(raw);
-    const loaded: LoadedIndex = { index, byId: new Map(index.snapshots.map((s) => [s.id, s])) };
-    // An identity reset bumped the generation once on this load's behalf.
-    if (this.generation === gen + (identity === 'reset' ? 1 : 0)) this.adoptIndex(loaded);
-    this.deps.logger.debug('snapshot_index_loaded', {
-      snapshot_count: index.snapshots.length,
-      blob_hash_count: index.snapshots.reduce((n, s) => n + s.blob_hashes.length, 0),
-      download_ms: t1 - t0,
-      parse_ms: Date.now() - t1,
-    });
+    const { dropbox, vaultPrefix, logger } = this.deps;
+    const { index, identity } = await fetchSnapshotIndex(dropbox, vaultPrefix, () => this.disk.check(), logger);
+    const settledGen = gen + (identity === 'reset' ? 1 : 0); // a reset bumped once on this load's behalf
+    const loaded: LoadedIndex = { index, byId: new Map(index.snapshots.map((s) => [s.id, s])), startGen: gen, settledGen };
+    if (this.generation === settledGen) this.adoptIndex(loaded);
     return loaded;
   }
 
@@ -296,6 +287,11 @@ export class ManifestCache implements ManifestLoader {
     }
     const gen = this.generation;
     this.disk.reconcile(loaded.byId, () => gen === this.generation);
+  }
+
+  /** `settledGen` when the identity reset that produced it is the only bump since `startGen`, else `startGen` (ADR-10). */
+  private adoptable(startGen: number, settledGen: number): number {
+    return this.generation === settledGen ? settledGen : startGen;
   }
 
   /** In place, so a running reconcile sees the new id in `byId` and keeps its disk copy. */
@@ -328,11 +324,12 @@ export class ManifestCache implements ManifestLoader {
     return pending;
   }
 
-  private async loadFromDiskOrDropbox(id: string, entry: SnapshotIndexEntry | null, gen: number): Promise<SourcedManifest> {
+  private async loadFromDiskOrDropbox(id: string, entry: SnapshotIndexEntry | null, startGen: number): Promise<SourcedManifest> {
     const t0 = Date.now();
-    const local = entry ? await this.readLocal(id, entry, gen) : null;
+    const { on, gen } = entry ? await this.identityReady(startGen) : { on: false, gen: startGen };
+    const local = entry && on ? await this.readLocal(id, entry, gen) : null;
     if (local) return this.loaded(id, local, 'disk', t0);
-    const downloaded = await this.download(id);
+    const downloaded = await fetchManifest(this.deps.dropbox, this.deps.vaultPrefix, id);
     this.counts.fromDropbox += 1;
     // A #164 mismatch or an unlisted id is still used for this load, but never cached.
     if (gen === this.generation && entry && matchesEntry(downloaded, entry, this.deps.vaultPrefix)) {
@@ -342,11 +339,15 @@ export class ManifestCache implements ManifestLoader {
     return this.loaded(id, downloaded, 'dropbox', t0);
   }
 
+  /** Disk reads wait for the identity check; a pinned load whose own check reset adopts that generation. */
+  private async identityReady(gen: number): Promise<{ on: boolean; gen: number }> {
+    const outcome = this.disk.store ? await this.disk.ready() : 'off';
+    return { on: outcome !== 'off', gen: outcome === 'reset' ? this.adoptable(gen, gen + 1) : gen };
+  }
+
   /** The disk copy of `id` when it matches `entry`; a bad copy is counted, logged by reason and removed. */
   private async readLocal(id: string, entry: SnapshotIndexEntry, gen: number): Promise<SnapshotManifest | null> {
-    const store = this.disk.store;
-    if (!store || (await this.disk.ready()) === 'off') return null;
-    const text = await store.read(id);
+    const text = (await this.disk.store?.read(id)) ?? null;
     if (text === null) return null;
     const local = parseLocalCopy(text);
     if (local && matchesEntry(local, entry, this.deps.vaultPrefix)) {
@@ -358,23 +359,6 @@ export class ManifestCache implements ManifestLoader {
     this.deps.logger.debug('manifest_cache_rejected', { id, reason: local ? 'mismatch' : 'corrupt' });
     this.disk.remove(id); // queued, so it runs before the re-write of the download
     return null;
-  }
-
-  private async download(id: string): Promise<SnapshotManifest> {
-    const raw = await this.deps.dropbox.downloadJson(
-      snapshotPath({ vault_prefix: this.deps.vaultPrefix, id }),
-      { isManifestEndpoint: true },
-    );
-    try {
-      return parseSnapshotManifest(raw);
-    } catch (err) {
-      throw new PathError(
-        'MANIFEST_PARSE_FAILED',
-        `Failed to parse manifest ${id}: ${err instanceof Error ? err.message : String(err)}`,
-        false,
-        err,
-      );
-    }
   }
 
   private loaded(id: string, manifest: SnapshotManifest, source: ManifestSource, t0: number): SourcedManifest {

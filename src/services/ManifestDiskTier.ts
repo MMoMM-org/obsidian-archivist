@@ -2,10 +2,11 @@
 // (spec 003, ADR-2, ADR-4). It owns the disk-side lifecycle, so the cache keeps
 // only the tier order, validation and the generation:
 //
-// - Identity: every fresh index load runs one check (`check()`); disk reads
-//   wait for the latest one (`ready()`). A stamp mismatch clears the folder and
-//   calls `onReset`, so the cache drops copies of the other identity. A failing
-//   check turns the tier off for the session (`manifest_cache_disabled {code}`).
+// - Identity: every fresh index load runs one check (`check()`), joining one
+//   still running; disk reads wait for the latest one (`ready()`). A stamp
+//   mismatch clears the folder and calls `onReset`, so the cache drops copies
+//   of the other identity. A failing check turns the tier off for the session
+//   (`manifest_cache_disabled {code}`).
 // - Background work (writes, removals, reconciliation) is fire-and-forget but
 //   tracked, so `whenIdle()` can await it in tests and diagnostics.
 // - Clear and stats never reject; failures come back as counts and codes.
@@ -29,6 +30,8 @@ const settle = (): void => undefined;
 export class ManifestDiskTier {
   /** The latest identity check. Null until the next index load or disk read starts one. */
   private identity: Promise<IdentityOutcome> | null = null;
+  /** The check still running; it started under the current cache generation (any drop forgets it). */
+  private running: Promise<IdentityOutcome> | null = null;
   private disabled = false;
   private readonly background = new Set<Promise<void>>();
 
@@ -43,9 +46,9 @@ export class ManifestDiskTier {
     return this.disabled ? null : (this.persistence?.store ?? null);
   }
 
-  /** Start a new identity check (one per fresh index load). Never rejects. */
+  /** Start an identity check (one per fresh index load), or join the one still running. Never rejects. */
   check(): Promise<IdentityOutcome> {
-    const check = this.runCheck();
+    const check = this.running ?? this.startCheck();
     this.identity = check;
     return check;
   }
@@ -58,6 +61,7 @@ export class ManifestDiskTier {
   /** After an index drop: the next disk use re-checks identity (adoption may have changed it). */
   forgetIdentity(): void {
     this.identity = null;
+    this.running = null;
   }
 
   write(id: string, json: string): void {
@@ -102,18 +106,28 @@ export class ManifestDiskTier {
     }
   }
 
-  private async runCheck(): Promise<IdentityOutcome> {
+  private startCheck(): Promise<IdentityOutcome> {
     const persistence = this.persistence;
-    if (!persistence || this.disabled) return 'off';
+    if (!persistence || this.disabled) return Promise.resolve('off');
+    const check = this.runCheck(persistence);
+    this.running = check;
+    return check;
+  }
+
+  private async runCheck(persistence: DiskPersistence): Promise<IdentityOutcome> {
+    let outcome: IdentityOutcome;
     try {
-      const outcome = await persistence.store.ensureIdentity(await persistence.getIdentity());
-      if (outcome === 'reset') this.onReset();
-      return outcome;
+      outcome = await persistence.store.ensureIdentity(await persistence.getIdentity());
     } catch (err) {
       this.disabled = true;
       this.logger.debug('manifest_cache_disabled', { code: errCode(err) });
-      return 'off';
+      outcome = 'off';
     }
+    // Before onReset, so an index load under the bumped generation runs its own check. Clearing a
+    // newer check's marker (after a forget) only costs a duplicate check.
+    this.running = null;
+    if (outcome === 'reset') this.onReset();
+    return outcome;
   }
 
   private track(work: Promise<unknown>): void {

@@ -133,9 +133,6 @@ describe('Integration — retention across a chain break (#67)', () => {
     expect(snapshotIds(fix)).toEqual(allIds);
 
     // A history load warms memory and disk with every manifest, pruned chain included.
-    // Index first, as HistoryLoader does: the first index load stamps the empty folder
-    // (an identity reset), and loads already waiting on it are not cached (ADR-10).
-    await fix.manifestCache.ensureIndexLoaded();
     expect(await fix.manifestCache.loadManifestsForHistory(allIds)).toHaveLength(5);
     await fix.manifestCache.whenIdle();
     expect(fix.manifestCache.getStats().memoryEntries).toBe(5);
