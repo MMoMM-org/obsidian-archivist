@@ -1,3 +1,9 @@
+## [0.15.0](https://github.com/MMoMM-org/obsidian-archivist/compare/0.14.6...0.15.0) (2026-11-29)
+
+### Features
+
+* **cache:** persist manifests locally and load file history progressively ([#134](https://github.com/MMoMM-org/obsidian-archivist/issues/134)) ([8436282](https://github.com/MMoMM-org/obsidian-archivist/commit/8436282206cd3573e675d3b45f87a0ac73ba4563)), closes [#164](https://github.com/MMoMM-org/obsidian-archivist/issues/164) [#164](https://github.com/MMoMM-org/obsidian-archivist/issues/164) [#163](https://github.com/MMoMM-org/obsidian-archivist/issues/163)
+
 ## [0.14.6](https://github.com/MMoMM-org/obsidian-archivist/compare/0.14.5...0.14.6) (2026-11-29)
 
 ### Performance Improvements
