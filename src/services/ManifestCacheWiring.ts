@@ -14,6 +14,7 @@ import type { BackupRunResult } from './BackupService';
 import type { ManifestCache } from './ManifestCache';
 import type { DiskPersistence } from './ManifestDiskTier';
 import { S } from '../ui/strings';
+import { errCode } from '../util/errCode';
 
 /** Sub-folder of the plugin folder that holds the per-device manifest copies. */
 export const MANIFEST_CACHE_FOLDER = 'manifest-cache';
@@ -42,26 +43,51 @@ export function createManifestPersistence(deps: ManifestPersistenceDeps): DiskPe
 
 export type BackupCacheSink = Pick<ManifestCache, 'applyCommittedSnapshot' | 'invalidateIndex'>;
 
+/** Drops the index; a throw here is swallowed so it cannot mask the caller's outcome. */
+function invalidateQuietly(cache: BackupCacheSink): void {
+  try {
+    cache.invalidateIndex();
+  } catch {
+    // Nothing left to degrade to: the next history load re-reads Dropbox.
+  }
+}
+
+/**
+ * Applies a committed run to the cache. The snapshot is already on Dropbox,
+ * so a cache error only drops the index and is logged by code: it never
+ * turns a committed backup into a failed one.
+ */
+function applyRunToCache(cache: BackupCacheSink, result: BackupRunResult, logger: Pick<Logger, 'debug'>): void {
+  const committed = result.committed;
+  try {
+    if (committed?.indexRebuilt) cache.invalidateIndex();
+    else if (committed) cache.applyCommittedSnapshot(committed.entry, committed.manifest);
+  } catch (err) {
+    invalidateQuietly(cache);
+    logger.debug('manifest_cache_commit_failed', { code: errCode(err) });
+  }
+}
+
 /**
  * Run a backup and keep the cache in step (Runtime View "Backup commits on
  * this device"): a commit is appended, a self-healed index is dropped, a
  * no-change run touches nothing. A failed run drops the index because the
- * cache cannot tell whether the entry reached snapshot_index.json.
+ * cache cannot tell whether the entry reached snapshot_index.json; the
+ * original run error is always the one rethrown.
  */
 export async function runBackupWithCache(
   cache: BackupCacheSink,
   run: () => Promise<BackupRunResult>,
+  logger: Pick<Logger, 'debug'>,
 ): Promise<BackupRunResult> {
   let result: BackupRunResult;
   try {
     result = await run();
   } catch (err) {
-    cache.invalidateIndex();
+    invalidateQuietly(cache);
     throw err;
   }
-  const committed = result.committed;
-  if (committed?.indexRebuilt) cache.invalidateIndex();
-  else if (committed) cache.applyCommittedSnapshot(committed.entry, committed.manifest);
+  applyRunToCache(cache, result, logger);
   return result;
 }
 

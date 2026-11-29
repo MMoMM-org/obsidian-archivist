@@ -55,6 +55,14 @@ function makeSink() {
   return { applyCommittedSnapshot: vi.fn(), invalidateIndex: vi.fn() };
 }
 
+function makeLogger() {
+  return { debug: vi.fn() };
+}
+
+function cacheError(): Error {
+  return Object.assign(new Error('EACCES: /abs/plugin/manifest-cache/meta.json'), { code: 'EACCES' });
+}
+
 beforeEach(() => {
   vi.stubGlobal('window', globalThis); // ManifestDiskStore's read deadline uses window.setTimeout
 });
@@ -69,7 +77,7 @@ describe('runBackupWithCache', () => {
     const cache = makeSink();
     const committed = committedSnapshot();
 
-    const result = await runBackupWithCache(cache, async () => ({ filesWritten: 1, committed }));
+    const result = await runBackupWithCache(cache, async () => ({ filesWritten: 1, committed }), makeLogger());
 
     expect(result.committed).toBe(committed);
     expect(cache.applyCommittedSnapshot).toHaveBeenCalledWith(committed.entry, committed.manifest);
@@ -79,7 +87,7 @@ describe('runBackupWithCache', () => {
   it('invalidates the index when the commit rebuilt it', async () => {
     const cache = makeSink();
 
-    await runBackupWithCache(cache, async () => ({ filesWritten: 1, committed: committedSnapshot(true) }));
+    await runBackupWithCache(cache, async () => ({ filesWritten: 1, committed: committedSnapshot(true) }), makeLogger());
 
     expect(cache.invalidateIndex).toHaveBeenCalledTimes(1);
     expect(cache.applyCommittedSnapshot).not.toHaveBeenCalled();
@@ -88,7 +96,7 @@ describe('runBackupWithCache', () => {
   it('touches nothing on a no-change run', async () => {
     const cache = makeSink();
 
-    await runBackupWithCache(cache, async (): Promise<BackupRunResult> => ({ filesWritten: 0 }));
+    await runBackupWithCache(cache, async (): Promise<BackupRunResult> => ({ filesWritten: 0 }), makeLogger());
 
     expect(cache.applyCommittedSnapshot).not.toHaveBeenCalled();
     expect(cache.invalidateIndex).not.toHaveBeenCalled();
@@ -98,10 +106,40 @@ describe('runBackupWithCache', () => {
     const cache = makeSink();
     const boom = new Error('HEAD upload failed');
 
-    await expect(runBackupWithCache(cache, async () => { throw boom; })).rejects.toBe(boom);
+    await expect(runBackupWithCache(cache, async () => { throw boom; }, makeLogger())).rejects.toBe(boom);
 
     expect(cache.invalidateIndex).toHaveBeenCalledTimes(1);
     expect(cache.applyCommittedSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('returns the committed result unchanged when applying it to the cache throws', async () => {
+    const cache = makeSink();
+    cache.applyCommittedSnapshot.mockImplementation(() => { throw cacheError(); });
+    const logger = makeLogger();
+    const run: BackupRunResult = { filesWritten: 1, committed: committedSnapshot() };
+
+    const result = await runBackupWithCache(cache, async () => run, logger);
+
+    expect(result).toBe(run);
+    expect(cache.invalidateIndex).toHaveBeenCalledTimes(1);
+    expect(logger.debug).toHaveBeenCalledExactlyOnceWith('manifest_cache_commit_failed', { code: 'EACCES' });
+  });
+
+  it('still returns the committed result when invalidating after a cache error also throws', async () => {
+    const cache = makeSink();
+    cache.applyCommittedSnapshot.mockImplementation(() => { throw cacheError(); });
+    cache.invalidateIndex.mockImplementation(() => { throw new Error('second failure'); });
+    const run: BackupRunResult = { filesWritten: 1, committed: committedSnapshot() };
+
+    await expect(runBackupWithCache(cache, async () => run, makeLogger())).resolves.toBe(run);
+  });
+
+  it('rethrows the original run error when invalidating the index also throws', async () => {
+    const cache = makeSink();
+    cache.invalidateIndex.mockImplementation(() => { throw new Error('invalidate failed'); });
+    const boom = new Error('HEAD upload failed');
+
+    await expect(runBackupWithCache(cache, async () => { throw boom; }, makeLogger())).rejects.toBe(boom);
   });
 });
 

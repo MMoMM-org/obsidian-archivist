@@ -702,8 +702,10 @@ export default class ArchivistPlugin extends Plugin {
         try {
           // Appends a committed snapshot to the cached index (no ~3 MB index
           // download, ADR-4); a failed run invalidates it before rethrowing.
-          const result = await runBackupWithCache(manifestCache, () =>
-            pending.type === 'full' ? backupService.runFull() : backupService.runIncremental(),
+          const result = await runBackupWithCache(
+            manifestCache,
+            () => (pending.type === 'full' ? backupService.runFull() : backupService.runIncremental()),
+            this.logger,
           );
           this.logger.debug('backup_run_done', {
             kind: pending.type,

@@ -507,14 +507,14 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     },
 
     async triggerFull() {
-      await runBackupWithCache(manifestCache, () => backupService.runFull());
+      await runBackupWithCache(manifestCache, () => backupService.runFull(), logger);
       const now = Date.now();
       lastCommit.full = now;
       lastCommit.inc = null;
     },
 
     async triggerInc() {
-      await runBackupWithCache(manifestCache, () => backupService.runIncremental());
+      await runBackupWithCache(manifestCache, () => backupService.runIncremental(), logger);
       lastCommit.inc = Date.now();
     },
 
