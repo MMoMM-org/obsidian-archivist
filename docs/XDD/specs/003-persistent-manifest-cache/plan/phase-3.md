@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: UI and wiring"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 3
 ---
@@ -45,7 +45,7 @@ phase: 3
 
 Connects the cache and loader to Obsidian: wiring, the progressive File versions view, show history, the clear button and diagnostics.
 
-- [ ] **T3.1 Wiring: persistence, backup commit, adoption hook, disconnect** `[activity: integration]`
+- [x] **T3.1 Wiring: persistence, backup commit, adoption hook, disconnect** `[activity: integration]`
 
   1. Prime: `[ref: SDD/Integration Points]` `[ref: SDD/ADR-4]` `[ref: SDD/ADR-9]` `[ref: SDD/Technical Debt; resolvePluginDir]`
   2. Test:
@@ -83,7 +83,7 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
 
   - **Carried over from phase 2 validation:** `applyCommittedSnapshot` persists its seed without waiting for the identity check, so on the very first commit (no `meta.json`) the seed is wasted by the first reset. Either gate the persist on `disk.ready()` here, or accept it with a comment.
 
-- [ ] **T3.2 Progressive File versions view** `[activity: frontend-ui]`
+- [x] **T3.2 Progressive File versions view** `[activity: frontend-ui]`
 
   1. Prime: `[ref: SDD/User Interface & UX]` `[ref: SDD/Runtime View; Primary Flow]`; `src/ui/FileVersionsView.ts` l.235-463; `tests/ui/file-versions-view.test.ts` (setup l.113-125, ~20 tests mocking `listVersionsForPath`)
   2. Test (`tests/ui/file-versions-view.test.ts`). Setup: the fake loader is the real `HistoryLoader` over a deferred fake `HistorySource`. Extend MockEl with an `activeElement`/`contains` seam and a recorded `scrollTop` setter.
@@ -165,6 +165,7 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
      - **Notices:**
        - main.ts wiring: `clear()` calls `clearAll()` and shows `S.MANIFEST_CACHE_CLEARED`;
        - with `failed > 0` it shows `S.MANIFEST_CACHE_CLEAR_PARTIAL(failed)`, naming the folder.
+       - disconnect: when `disconnectWithCacheClear` returns `failed > 0`, main.ts shows the same partial notice (moved here from T3.1, SDD Error Handling "shown like a partial clear").
      - **Fixtures:** all nine settings test fixtures gain the required `manifestCache` stub.
   3. Implement:
      - the required `manifestCache: { clear(): Promise<void> }` in `SettingsContext`;
@@ -176,6 +177,7 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
      - [ ] Button always visible with explanation `[ref: PRD/F6.1]`
      - [ ] Confirm with Cancel default; cancel is a no-op `[ref: PRD/F6.2]` `[ref: PRD/F6.4]`
      - [ ] Success and partial notices `[ref: PRD/F6.3]` `[ref: PRD/F6.6]`
+     - [ ] Disconnect shows the partial notice when the cache clear partly fails `[ref: PRD/F6.7]` `[ref: SDD/Error Handling]`
 
 - [ ] **T3.5 Diagnostics lines** `[activity: frontend-ui]`
 
