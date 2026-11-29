@@ -1,6 +1,6 @@
 ---
 title: "Phase 1: Building blocks"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 1
 ---
@@ -33,7 +33,7 @@ phase: 1
 
 Establishes the shared test adapter, the local manifest store and the incremental version walk that every later task builds on.
 
-- [ ] **T1.1 Fake DataAdapter with Obsidian semantics** `[activity: testing]` `[parallel: true]`
+- [x] **T1.1 Fake DataAdapter with Obsidian semantics** `[activity: testing]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/Implementation Gotchas; DataAdapter semantics]`; `tests/fixtures/obsidian-mock.ts` (existing adapter stub, l.106-160)
   2. Test (`tests/fixtures/fake-data-adapter.test.ts`, contract tests for the fake itself):
@@ -87,7 +87,7 @@ Establishes the shared test adapter, the local manifest store and the incrementa
      - [ ] Clear reports partial failure and leaves a usable folder `[ref: PRD/F6.6]` `[ref: PRD/F6.3]`
      - [ ] Size and count for diagnostics `[ref: PRD/F7.1]`
 
-- [ ] **T1.3 VersionWalker with frozen oracle** `[activity: domain-modeling]` `[parallel: true]`
+- [x] **T1.3 VersionWalker with frozen oracle** `[activity: domain-modeling]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/Implementation Examples; VersionWalker equals listVersionsForPath]`; `src/services/RestoreService.ts` l.184-253; existing tests: `tests/services/restore-service.test.ts` (l.183-310), `tests/integration/rename-history.test.ts`, `tests/lifecycle/phase-8-integration.test.ts` (l.307-321)
   2. Test (`tests/services/version-walker.test.ts`):
