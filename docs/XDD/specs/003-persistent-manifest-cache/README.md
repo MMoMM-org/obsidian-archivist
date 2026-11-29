@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-11-29 |
-| **Current Phase** | Ready |
+| **Current Phase** | Implemented |
 | **Decomposition tier** | Incremental |
 | **Model tier** | hard |
 | **Last Updated** | 2026-11-29 |
@@ -17,6 +17,16 @@
 | requirements.md | completed | 8 features, 39 acceptance criteria; approved 2026-11-29, revised after review |
 | solution.md | completed | 10 ADRs confirmed; 42 EARS criteria mapped to PRD features 1–8 |
 | plan/ | completed | 4 phases, 18 tasks (4 parallel: T1.1, T1.3, T4.1, T4.2); revised after review |
+
+## Unverified acceptance gates
+
+Implementation is complete and every PRD criterion is traced in `plan/README.md`. These gates cannot be closed by automated tests:
+
+| Gate | How it closes |
+|------|---------------|
+| Timing targets (second open < 2 s, after restart < 3 s, first rows < 5 s cold, `parse_ms_max` / `longest_task_ms` ≤ ~50 ms) | Live check by the user on Privat-Test (T4.3 list in `plan/phase-4.md`) |
+| Obsidian Sync does not sync `manifest-cache/` | User-confirmed; not testable here |
+| Real `DataAdapter` semantics behind the shared fake | Dev-vault console probe from T1.1 (pending) |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
 
@@ -49,6 +59,7 @@
 | 2026-11-29 | Reset only via a settings button (Advanced, with confirm), no command | User choice. Diagnostics shows count and size. |
 | 2026-11-29 | Re-authentication with a different Dropbox account clears the local manifest cache | User choice at phase 3 validation (drift D2): compare the account email in the OAuth callback and call clearAll() when it changes; same account keeps the cache. Extends ADR-9 beyond disconnect. |
 | 2026-11-29 | Partial-clear notice is count-free | A failed listing reports failed=1 as an unknown count, so the notice names the folder without a number (T3.5). |
+| 2026-11-29 | Implementation complete | Branch feat/134-persistent-manifest-cache, 4 phases / 18 tasks, 2112 tests green (baseline 1730); PR pending, release version set by semantic-release on merge. New: ManifestDiskStore, tiered ManifestCache (+DiskTier/Reconciler/Match/Fetch/WeightedLru), VersionWalker, HistoryLoader, progressive FileVersionsView, fileHistoryOpener, clear button, diagnostics lines, PRIVACY Local data. Open gates: live timing check, T1.1 adapter probe. |
 
 ## Context
 

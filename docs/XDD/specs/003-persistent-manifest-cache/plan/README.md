@@ -153,7 +153,7 @@ Each phase is defined in a separate file. Tasks follow red-green-refactor: **Pri
 - [x] [Phase 1: Building blocks](phase-1.md)
 - [x] [Phase 2: Tiered cache and history loader](phase-2.md)
 - [x] [Phase 3: UI and wiring](phase-3.md)
-- [ ] [Phase 4: Documentation and end-to-end validation](phase-4.md)
+- [x] [Phase 4: Documentation and end-to-end validation](phase-4.md)
 
 ---
 

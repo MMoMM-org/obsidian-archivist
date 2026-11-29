@@ -1,6 +1,6 @@
 ---
 title: "Phase 4: Documentation and end-to-end validation"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 4
 ---
@@ -48,11 +48,11 @@ Documents the new local data and proves the whole flow end to end.
   3. Implement: the doc edits, plus a `docs/ai/memory/context.md` entry for #134 / spec 003.
   4. Validate: links resolve; wording matches the shipped strings and event names
   5. Success:
-     - [ ] Local files documented with sync status `[ref: PRD/F8.1]`
-     - [ ] Sensitive content, limits and safe deletion stated `[ref: PRD/F8.2]`
-     - [ ] Guidance for other sync tools `[ref: PRD/F8.3]`
+     - [x] Local files documented with sync status `[ref: PRD/F8.1]`
+     - [x] Sensitive content, limits and safe deletion stated `[ref: PRD/F8.2]`
+     - [x] Guidance for other sync tools `[ref: PRD/F8.3]`
 
-- [ ] **T4.2 End-to-end integration tests** `[activity: testing]` `[parallel: true]`
+- [x] **T4.2 End-to-end integration tests** `[activity: testing]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/Quality Requirements]`; the harness extension from T3.1
   2. Test (`tests/integration/manifest-cache-e2e.test.ts`; real backups through the harness; Dropbox store and plugin-folder adapter shared to simulate restarts; a deferred wrapper around the mock Dropbox where order matters):
@@ -81,12 +81,12 @@ Documents the new local data and proves the whole flow end to end.
   3. Implement: the test file (the harness exists from T3.1).
   4. Validate: `npm test` green; no wall-clock thresholds
   5. Success:
-     - [ ] Restart reuse proven end to end `[ref: PRD/F1.1]`
-     - [ ] Zero repeat downloads in a session, including after local backups `[ref: PRD/F2.1]` `[ref: PRD/F2.5]`
-     - [ ] Prune, identity, disconnect and corruption handling proven `[ref: PRD/F5.1]` `[ref: PRD/F5.2]` `[ref: PRD/F5.4]` `[ref: PRD/F6.7]`
-     - [ ] Show history warm path downloads nothing `[ref: PRD/F4.2]`
+     - [x] Restart reuse proven end to end `[ref: PRD/F1.1]`
+     - [x] Zero repeat downloads in a session, including after local backups `[ref: PRD/F2.1]` `[ref: PRD/F2.5]`
+     - [x] Prune, identity, disconnect and corruption handling proven `[ref: PRD/F5.1]` `[ref: PRD/F5.2]` `[ref: PRD/F5.4]` `[ref: PRD/F6.7]`
+     - [x] Show history warm path downloads nothing `[ref: PRD/F4.2]`
 
-- [ ] **T4.3 Final validation and live check handoff** `[activity: validate]`
+- [x] **T4.3 Final validation and live check handoff** `[activity: validate]`
 
   - Run `npm test`, `npm run lint`, `npm run typecheck`, `npm run build`.
   - Walk the PRD criteria table in `plan/README.md` and tick each against a test or doc.
