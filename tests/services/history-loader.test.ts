@@ -72,13 +72,15 @@ function entries(ids: string[]): SnapshotIndexEntry[] {
   return ids.map((id, i) => entry(id, new Date(Date.UTC(2026, 0, 1) - i * 60_000).toISOString()));
 }
 
-type Loaded = { manifest: SnapshotManifest; source: ManifestSource };
+type Loaded = { manifest: SnapshotManifest; source: ManifestSource; parseMs?: number };
 
 /** A HistorySource whose loads stay pending until the test settles them by id. */
 class FakeSource implements HistorySource {
   index: SnapshotIndexEntry[];
   readonly manifests = new Map<string, SnapshotManifest>();
   readonly sources = new Map<string, ManifestSource>();
+  /** Reported parse time per id; absent ids omit `parseMs` like a memory hit. */
+  readonly parseMs = new Map<string, number>();
   readonly pending = new Map<string, Deferred<Loaded>>();
   readonly started: string[] = [];
   readonly entriesSeen: Array<SnapshotIndexEntry | undefined> = [];
@@ -121,7 +123,7 @@ class FakeSource implements HistorySource {
     const d = this.take(id);
     const manifest = this.manifests.get(id);
     if (!manifest) throw new Error(`no manifest ${id}`);
-    d.resolve({ manifest, source: this.sources.get(id) ?? 'dropbox' });
+    d.resolve({ manifest, source: this.sources.get(id) ?? 'dropbox', parseMs: this.parseMs.get(id) });
     await flush();
   }
 
@@ -816,6 +818,30 @@ describe('HistoryLoader — log', () => {
     expect(text).not.toContain(PATH);
     expect(text).not.toContain('a.md');
     expect(text).not.toContain('EACCES');
+  });
+
+  it('parse_ms_max includes the parse time the source reports for a manifest', async () => {
+    const index = entries(['A', 'B']);
+    const { source, loader, logger } = setup(index);
+    source.parseMs.set('B', 40);
+    const done = loader.load(PATH, {});
+    await flush();
+    await source.resolve('A');
+    await source.resolve('B');
+    await done;
+
+    const payload = logger.calls.find((c) => c.message === 'history_loaded')?.payload ?? {};
+    expect(payload.parse_ms_max).toBeGreaterThanOrEqual(40);
+  });
+
+  it('parse_ms_max stays 0 when the source reports no parse time and the clock does not move', async () => {
+    const { source, loader, logger } = setup(entries(['A']));
+    const done = loader.load(PATH, {});
+    await flush();
+    await source.resolve('A');
+    await done;
+
+    expect(logger.calls.find((c) => c.message === 'history_loaded')?.payload).toMatchObject({ parse_ms_max: 0 });
   });
 
   it('logs first_version_ms as null when no version is found', async () => {

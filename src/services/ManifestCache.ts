@@ -32,7 +32,7 @@ import { parseSnapshotManifest } from '../model/Manifest';
 import type { SnapshotIndex, SnapshotIndexEntry } from '../model/SnapshotIndex';
 import type { Logger } from '../infra/Logger';
 import { ManifestDiskTier, type DiskPersistence } from './ManifestDiskTier';
-import { fetchManifest, fetchSnapshotIndex, type DropboxReader } from './ManifestFetch';
+import { fetchManifest, fetchSnapshotIndex, timeSync, type DropboxReader } from './ManifestFetch';
 import { matchesEntry } from './ManifestMatch';
 import type { ManifestLoader } from './RestoreService';
 import { WeightedLru } from './WeightedLru';
@@ -47,6 +47,8 @@ export interface ManifestCacheDeps {
   persistence?: DiskPersistence;
   /** Memory-tier budget in weight units (1 + file count per manifest). */
   memoryBudgetWeight?: number;
+  /** Clock for `parseMs`; default Date.now (as HistoryLoader). */
+  now?: () => number;
 }
 
 export type ManifestSource = 'memory' | 'disk' | 'dropbox';
@@ -54,6 +56,8 @@ export type ManifestSource = 'memory' | 'disk' | 'dropbox';
 interface SourcedManifest {
   manifest: SnapshotManifest;
   source: ManifestSource;
+  /** Synchronous parse + validation of a disk or Dropbox load; absent on a memory hit. */
+  parseMs?: number;
 }
 
 interface LoadedIndex {
@@ -107,9 +111,11 @@ export class ManifestCache implements ManifestLoader {
   private generation = 0;
   private readonly disk: ManifestDiskTier;
   private readonly counts = { fromMemory: 0, fromDisk: 0, fromDropbox: 0, rejected: 0, started: 0 };
+  private readonly now: () => number;
 
   constructor(private readonly deps: ManifestCacheDeps) {
     this.budget = deps.memoryBudgetWeight ?? DEFAULT_MEMORY_BUDGET_WEIGHT;
+    this.now = deps.now ?? ((): number => Date.now());
     this.memory = new WeightedLru(this.budget);
     this.disk = new ManifestDiskTier(deps.persistence, deps.logger, () => {
       this.generation += 1; // copies of another identity must not be remembered (ADR-10)
@@ -328,15 +334,16 @@ export class ManifestCache implements ManifestLoader {
     const t0 = Date.now();
     const { on, gen } = entry ? await this.identityReady(startGen) : { on: false, gen: startGen };
     const local = entry && on ? await this.readLocal(id, entry, gen) : null;
-    if (local) return this.loaded(id, local, 'disk', t0);
-    const downloaded = await fetchManifest(this.deps.dropbox, this.deps.vaultPrefix, id);
+    if (local) return this.loaded(id, local.manifest, 'disk', t0, local.parseMs);
+    const { manifest: downloaded, parseMs } = await fetchManifest(this.deps.dropbox, this.deps.vaultPrefix, id, this.now);
     this.counts.fromDropbox += 1;
+    const match = timeSync(this.now, () => entry !== null && matchesEntry(downloaded, entry, this.deps.vaultPrefix));
     // A #164 mismatch or an unlisted id is still used for this load, but never cached.
-    if (gen === this.generation && entry && matchesEntry(downloaded, entry, this.deps.vaultPrefix)) {
+    if (gen === this.generation && match.value) {
       this.remember(id, downloaded);
       this.persist(id, downloaded);
     }
-    return this.loaded(id, downloaded, 'dropbox', t0);
+    return this.loaded(id, downloaded, 'dropbox', t0, parseMs + match.ms);
   }
 
   /** Disk reads wait for the identity check; a pinned load whose own check reset adopts that generation. */
@@ -346,14 +353,15 @@ export class ManifestCache implements ManifestLoader {
   }
 
   /** The disk copy of `id` when it matches `entry`; a bad copy is counted, logged by reason and removed. */
-  private async readLocal(id: string, entry: SnapshotIndexEntry, gen: number): Promise<SnapshotManifest | null> {
+  private async readLocal(id: string, entry: SnapshotIndexEntry, gen: number): Promise<Required<Omit<SourcedManifest, 'source'>> | null> {
     const text = (await this.disk.store?.read(id)) ?? null;
     if (text === null) return null;
-    const local = parseLocalCopy(text);
-    if (local && matchesEntry(local, entry, this.deps.vaultPrefix)) {
+    const { value: local, ms } = timeSync(this.now, () => parseLocalCopy(text));
+    const match = timeSync(this.now, () => local !== null && matchesEntry(local, entry, this.deps.vaultPrefix));
+    if (local && match.value) {
       if (gen === this.generation) this.remember(id, local);
       this.counts.fromDisk += 1;
-      return local;
+      return { manifest: local, parseMs: ms + match.ms };
     }
     this.counts.rejected += 1;
     this.deps.logger.debug('manifest_cache_rejected', { id, reason: local ? 'mismatch' : 'corrupt' });
@@ -361,7 +369,7 @@ export class ManifestCache implements ManifestLoader {
     return null;
   }
 
-  private loaded(id: string, manifest: SnapshotManifest, source: ManifestSource, t0: number): SourcedManifest {
+  private loaded(id: string, manifest: SnapshotManifest, source: ManifestSource, t0: number, parseMs: number): SourcedManifest {
     this.deps.logger.debug('manifest_loaded', {
       id,
       source,
@@ -369,7 +377,7 @@ export class ManifestCache implements ManifestLoader {
       file_count: Object.keys(manifest.files).length,
       ms: Date.now() - t0,
     });
-    return { manifest, source };
+    return { manifest, source, parseMs };
   }
 
   private remember(id: string, manifest: SnapshotManifest): void {

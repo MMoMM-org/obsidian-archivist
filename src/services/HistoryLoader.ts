@@ -51,7 +51,7 @@ export interface HistorySource {
   loadManifestWithSource(
     id: string,
     entry?: SnapshotIndexEntry,
-  ): Promise<{ manifest: SnapshotManifest; source: ManifestSource }>;
+  ): Promise<{ manifest: SnapshotManifest; source: ManifestSource; parseMs?: number }>;
 }
 
 export interface HistoryLoaderDeps {
@@ -72,7 +72,7 @@ const DEFAULT_REORDER_BUFFER = 24;
 const DEFAULT_ITEM_TIMEOUT_MS = 30_000;
 const SLICE_MS = 12;
 
-type Outcome = { ok: true; manifest: SnapshotManifest; source: ManifestSource } | { ok: false };
+type Outcome = { ok: true; manifest: SnapshotManifest; source: ManifestSource; parseMs: number } | { ok: false };
 const FAILED: Outcome = { ok: false };
 const ABORTED = Symbol('aborted');
 
@@ -146,6 +146,8 @@ class HistoryRun {
   private readonly t0: number;
   private sliceStart = 0;
   private firstVersionMs: number | null = null;
+  /** Max per manifest of the source's parse + validation (`parseMs`) plus the walker step:
+   *  the synchronous work one manifest costs the main thread, checked against the ~50 ms budget. */
   private parseMsMax = 0;
   private longestTaskMs = 0;
 
@@ -202,7 +204,7 @@ class HistoryRun {
     this.fromSource[outcome.source]++;
     const t = this.config.now();
     const found = this.walker.add(outcome.manifest);
-    this.parseMsMax = Math.max(this.parseMsMax, this.config.now() - t);
+    this.parseMsMax = Math.max(this.parseMsMax, outcome.parseMs + this.config.now() - t);
     this.versions.push(...found);
     this.batch.push(...found);
   }
@@ -252,7 +254,7 @@ class HistoryRun {
   private invoke(entry: SnapshotIndexEntry): Promise<Outcome> {
     try {
       return this.config.source.loadManifestWithSource(entry.id, entry).then(
-        ({ manifest, source }): Outcome => ({ ok: true, manifest, source }),
+        ({ manifest, source, parseMs }): Outcome => ({ ok: true, manifest, source, parseMs: parseMs ?? 0 }),
         (): Outcome => FAILED,
       );
     } catch {

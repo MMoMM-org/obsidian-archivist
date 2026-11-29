@@ -194,6 +194,7 @@ interface SetupOptions {
   indexError?: Error;
   /** Default true: seed a meta.json stamp for IDENTITY unless the adapter already has one. */
   stamp?: boolean;
+  now?: () => number;
 }
 
 function setup(opts: SetupOptions) {
@@ -222,6 +223,7 @@ function setup(opts: SetupOptions) {
     logger,
     persistence: opts.persistence ? { store, getIdentity } : undefined,
     memoryBudgetWeight: opts.budget,
+    now: opts.now,
   });
   return {
     cache,
@@ -385,6 +387,30 @@ describe('ManifestCache tiers', () => {
     expect(logged(h.logger, 'manifest_cache_rejected')).toEqual([{ id: ID_INC, reason }]);
     expect(h.store.remove).toHaveBeenCalledWith(ID_INC);
     expect(h.adapter.peekFile(filePath(ID_INC))).toBe(JSON.stringify(s.manifest));
+  });
+
+  /** Advances 5 ms on every read, so any timed step reports a positive duration. */
+  function steppingClock(): () => number {
+    let t = 0;
+    return () => (t += 5);
+  }
+
+  it('reports parseMs from the injected clock for disk and Dropbox loads, none for a memory hit', async () => {
+    const full = snap(ID_FULL);
+    const inc = snap(ID_INC, { parent: ID_FULL });
+    const h = setup({ snaps: [full, inc], persistence: true, now: steppingClock() });
+    h.adapter.seedFile(filePath(ID_INC), JSON.stringify(inc.manifest));
+
+    const disk = await h.cache.loadManifestWithSource(ID_INC);
+    const dropbox = await h.cache.loadManifestWithSource(ID_FULL);
+    const memory = await h.cache.loadManifestWithSource(ID_INC);
+
+    expect(disk.source).toBe('disk');
+    expect(disk.parseMs).toBeGreaterThanOrEqual(5);
+    expect(dropbox.source).toBe('dropbox');
+    expect(dropbox.parseMs).toBeGreaterThanOrEqual(5);
+    expect(memory.source).toBe('memory');
+    expect(memory.parseMs).toBeUndefined();
   });
 
   it('positive control: the untampered fixture is served from disk', async () => {
@@ -806,6 +832,7 @@ describe('ManifestCache.listSnapshotsNewestFirst', () => {
     const list = await h.cache.listSnapshotsNewestFirst();
     expect(list.map((s) => s.id)).toEqual(['2026-04-20T03-00-full', '2026-04-15T03-00-inc', '2026-04-10T03-00-full']);
   });
+
 });
 
 // ---------------------------------------------------------------------------

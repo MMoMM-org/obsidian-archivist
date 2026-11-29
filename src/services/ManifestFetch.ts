@@ -29,11 +29,27 @@ export async function fetchSnapshotIndex(dropbox: DropboxReader, vaultPrefix: st
   return index;
 }
 
-/** Download and parse the manifest of `id`; a schema failure becomes MANIFEST_PARSE_FAILED. */
-export async function fetchManifest(dropbox: DropboxReader, vaultPrefix: string, id: string): Promise<SnapshotManifest> {
+/** The result of `fn` and the synchronous time it took on `now`'s clock (main-thread budget, spec 003). */
+export function timeSync<T>(now: () => number, fn: () => T): { value: T; ms: number } {
+  const t0 = now();
+  const value = fn();
+  return { value, ms: now() - t0 };
+}
+
+/**
+ * Download and parse the manifest of `id`; a schema failure becomes MANIFEST_PARSE_FAILED.
+ * `parseMs` times the schema validation only: the JSON text is parsed inside `downloadJson`.
+ */
+export async function fetchManifest(
+  dropbox: DropboxReader,
+  vaultPrefix: string,
+  id: string,
+  now: () => number,
+): Promise<{ manifest: SnapshotManifest; parseMs: number }> {
   const raw = await dropbox.downloadJson(snapshotPath({ vault_prefix: vaultPrefix, id }), { isManifestEndpoint: true });
   try {
-    return parseSnapshotManifest(raw);
+    const { value, ms } = timeSync(now, () => parseSnapshotManifest(raw));
+    return { manifest: value, parseMs: ms };
   } catch (err) {
     throw new PathError(
       'MANIFEST_PARSE_FAILED',
