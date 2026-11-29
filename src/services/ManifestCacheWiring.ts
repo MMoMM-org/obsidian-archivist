@@ -13,6 +13,7 @@ import { resolvePluginDir } from '../infra/PluginStore';
 import type { BackupRunResult } from './BackupService';
 import type { ManifestCache } from './ManifestCache';
 import type { DiskPersistence } from './ManifestDiskTier';
+import { S } from '../ui/strings';
 
 /** Sub-folder of the plugin folder that holds the per-device manifest copies. */
 export const MANIFEST_CACHE_FOLDER = 'manifest-cache';
@@ -64,15 +65,36 @@ export async function runBackupWithCache(
   return result;
 }
 
+/** Shows a user-facing message (main.ts wraps it in an Obsidian Notice). */
+export type NotifyUser = (message: string) => void;
+
+type CacheClearer = Pick<ManifestCache, 'clearAll'>;
+
+function partialClearNotice(failed: number): string | null {
+  return failed > 0 ? S.MANIFEST_CACHE_CLEAR_PARTIAL(failed) : null;
+}
+
 /**
  * Disconnect (ADR-9): clear the tokens first, then the local copies, so a
- * failing cache clear never leaves the account connected. Resolves with the
- * number of files that could not be removed (clearAll logs the code).
+ * failing cache clear never leaves the account connected. A partial clear is
+ * shown like one from the settings button (SDD Error Handling); a full clear
+ * stays silent. Resolves with the number of files that could not be removed
+ * (clearAll logs the code).
  */
 export async function disconnectWithCacheClear(
   clearTokens: () => Promise<void>,
-  cache: Pick<ManifestCache, 'clearAll'>,
+  cache: CacheClearer,
+  notify: NotifyUser,
 ): Promise<{ failed: number }> {
   await clearTokens();
-  return cache.clearAll();
+  const result = await cache.clearAll();
+  const partial = partialClearNotice(result.failed);
+  if (partial !== null) notify(partial);
+  return result;
+}
+
+/** Settings → Advanced → Clear (PRD F6.3, F6.6): clear and always report the outcome. */
+export async function clearCacheWithNotice(cache: CacheClearer, notify: NotifyUser): Promise<void> {
+  const { failed } = await cache.clearAll();
+  notify(partialClearNotice(failed) ?? S.MANIFEST_CACHE_CLEARED);
 }

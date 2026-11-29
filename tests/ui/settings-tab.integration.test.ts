@@ -161,6 +161,7 @@ async function bootFromFixture(opts: IntegrationOptions = {}): Promise<Integrati
     getRetentionProfile: () => ({ vault_bytes: 2 * GB, avg_edits_per_day: 40 }),
     estimateRetention: () => ({ snapshots: 123, gb: 4.5 }),
     confirm: async () => true,
+    manifestCache: { clear: async () => {} },
   };
 
   const banners = opts.banners ?? [];
@@ -420,10 +421,14 @@ describe('ArchivistSettingTab from a 0.11.x data.json — structure', () => {
     expect(retentionStatics[0].searchable).toBe(false);
   });
 
-  it('keeps the Account and documentation-link rows as the only searchable non-input rows', async () => {
+  it('keeps the cache-clear, Account and documentation-link rows as the only searchable non-input rows', async () => {
     const h = await bootFromFixture();
     const searchableRender = allRows(h.tab).filter((d) => !d.control && d.searchable !== false);
-    expect(searchableRender.map((d) => d.name)).toEqual(['Account', S.OAUTH_TOKEN_DISCLOSURE_LINK_LABEL]);
+    expect(searchableRender.map((d) => d.name)).toEqual([
+      S.MANIFEST_CACHE_CLEAR_LABEL,
+      'Account',
+      S.OAUTH_TOKEN_DISCLOSURE_LINK_LABEL,
+    ]);
   });
 
   it.each(TEXT_ENTRY_ROWS)('emits $key as a $type control row, never a render row', async ({ key, type }) => {

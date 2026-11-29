@@ -401,6 +401,21 @@ export const S = {
   FILE_VERSIONS_LIVE_LABEL: 'Live vault',
   FILE_VERSIONS_LIVE_MISSING: 'Not in live vault',
 
+  // ─── Local manifest cache (spec 003, PRD F6) ─────────────────────
+  MANIFEST_CACHE_CLEAR_LABEL: 'Local manifest cache',
+  MANIFEST_CACHE_CLEAR_DESC:
+    'Copies of backup manifests kept on this device so that "Restore…" opens quickly. Clearing removes no backups.',
+  MANIFEST_CACHE_CLEAR_BUTTON: 'Clear local manifest cache',
+  MANIFEST_CACHE_CLEAR_CONFIRM_TITLE: 'Clear local manifest cache?',
+  MANIFEST_CACHE_CLEAR_CONFIRM_BODY:
+    'This deletes the copies of backup manifests saved on this device. Your backups in Dropbox are not affected; the copies are downloaded again when needed.',
+  MANIFEST_CACHE_CLEAR_CONFIRM_OK: 'Clear',
+  MANIFEST_CACHE_CLEAR_CONFIRM_CANCEL: 'Cancel',
+  MANIFEST_CACHE_CLEARED: 'Local manifest cache cleared.',
+  // Names the folder (ManifestCacheWiring.MANIFEST_CACHE_FOLDER) for manual deletion (PRD F6.6).
+  MANIFEST_CACHE_CLEAR_PARTIAL: (failed: number): string =>
+    `The local manifest cache could not be fully cleared: ${failed} file${failed === 1 ? ' remains' : 's remain'}. Delete the manifest-cache folder in the Archivist plugin folder manually.`,
+
   // ─── Multi-device coordination (F5) ──────────────────────────────
   DEVICE_NOT_DESIGNATED_TITLE: 'This device is not the designated backup device.',
   DEVICE_NOT_DESIGNATED_BODY:
@@ -488,6 +503,7 @@ export const S = {
   ALIASES_STORAGE_HARD_LIMIT: ['quota', 'space'],
   ALIASES_DRY_RUN: ['test', 'simulate'],
   ALIASES_DIAGNOSTIC_LOGGING: ['debug', 'log'],
+  ALIASES_MANIFEST_CACHE: ['reset', 'local data', 'troubleshoot'],
 
   // ─── Backup-now button ───────────────────────────────────────────
   BACKUP_NOW_BUTTON: 'Back up now',

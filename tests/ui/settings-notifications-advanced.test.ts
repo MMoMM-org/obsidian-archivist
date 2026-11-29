@@ -11,12 +11,17 @@ import { S } from '../../src/ui/strings';
 interface StubOpts {
   settings?: PluginSettings;
   confirmResult?: boolean;
+  email?: string | null;
 }
+
+type ConfirmOpts = Parameters<SettingsContext['confirm']>[0];
 
 function makeCtx(opts: StubOpts = {}): {
   ctx: SettingsContext;
   updates: Array<Partial<PluginSettings>>;
   confirmCalls: number;
+  confirmOpts: ConfirmOpts[];
+  clearCalls: number;
   settingsRef: { settings: PluginSettings };
 } {
   const settingsRef: { settings: PluginSettings } = {
@@ -24,6 +29,8 @@ function makeCtx(opts: StubOpts = {}): {
   };
   const updates: Array<Partial<PluginSettings>> = [];
   let confirmCalls = 0;
+  let clearCalls = 0;
+  const confirmOpts: ConfirmOpts[] = [];
 
   const ctx: SettingsContext = {
     getSettings: () => settingsRef.settings,
@@ -31,7 +38,7 @@ function makeCtx(opts: StubOpts = {}): {
       updates.push(patch);
     },
     deviceDesignated: true,
-    dropboxAccountEmail: null,
+    dropboxAccountEmail: opts.email ?? null,
     dropboxUsedBytes: 0,
     device: {
       isDesignated: async () => true,
@@ -49,9 +56,15 @@ function makeCtx(opts: StubOpts = {}): {
     },
     getRetentionProfile: () => ({ vault_bytes: 0, avg_edits_per_day: 0 }),
     estimateRetention: () => ({ snapshots: 0, gb: 0 }),
-    confirm: async () => {
+    confirm: async (o) => {
       confirmCalls += 1;
+      confirmOpts.push(o);
       return opts.confirmResult ?? true;
+    },
+    manifestCache: {
+      clear: async () => {
+        clearCalls += 1;
+      },
     },
   };
 
@@ -59,13 +72,19 @@ function makeCtx(opts: StubOpts = {}): {
     ctx,
     updates,
     settingsRef,
+    confirmOpts,
     get confirmCalls() {
       return confirmCalls;
+    },
+    get clearCalls() {
+      return clearCalls;
     },
   } as {
     ctx: SettingsContext;
     updates: Array<Partial<PluginSettings>>;
     confirmCalls: number;
+    confirmOpts: ConfirmOpts[];
+    clearCalls: number;
     settingsRef: { settings: PluginSettings };
   };
 }
@@ -126,6 +145,7 @@ describe('renderAdvanced — fields present', () => {
       S.SETTINGS_VAULT_PREFIX,
       S.SETTINGS_UPLOAD_PARALLELISM,
       S.SETTINGS_CHUNK_SIZE,
+      S.MANIFEST_CACHE_CLEAR_LABEL,
     ]);
   });
 
@@ -298,7 +318,10 @@ describe('renderAdvanced — control keys', () => {
   it('every input carries its dotted settings key, in order, unique', () => {
     const host = new RecordingSectionHost();
     renderAdvanced(host, makeCtx().ctx);
-    const keys = host.fieldEntries().map((e) => e.key);
+    const keys = host
+      .fieldEntries()
+      .filter((e) => e.spec.kind !== 'actionRow')
+      .map((e) => e.key);
     expect(keys).toEqual([
       'advanced.exclusion_globs',
       'advanced.reconcile_scan_enabled',
@@ -309,5 +332,71 @@ describe('renderAdvanced — control keys', () => {
       'advanced.chunk_size_mb',
     ]);
     expect(new Set(keys).size).toBe(keys.length);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Advanced — clear local manifest cache (spec 003, PRD F6)
+// ---------------------------------------------------------------------------
+
+describe('renderAdvanced — clear local manifest cache', () => {
+  function clearAction(harness: ReturnType<typeof makeCtx>) {
+    const host = new RecordingSectionHost();
+    renderAdvanced(host, harness.ctx);
+    const row = host.findField('actionRow', S.MANIFEST_CACHE_CLEAR_LABEL);
+    return { row, action: row?.actions[0] };
+  }
+
+  const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
+  it.each([
+    ['disconnected', null],
+    ['connected', 'user@example.org'],
+  ])('renders a destructive clear action with a description when %s (F6.1)', (_state, email) => {
+    const { row, action } = clearAction(makeCtx({ email }));
+    expect(row?.description).toBe(S.MANIFEST_CACHE_CLEAR_DESC);
+    expect(row?.actions).toHaveLength(1);
+    expect(action?.label).toBe(S.MANIFEST_CACHE_CLEAR_BUTTON);
+    expect(action?.destructive).toBe(true);
+  });
+
+  it('the description says only a local copy is removed, no backups', () => {
+    expect(S.MANIFEST_CACHE_CLEAR_DESC).toContain('removes no backups');
+  });
+
+  it('a click asks for confirmation with the clear wording (F6.2)', async () => {
+    const harness = makeCtx();
+    clearAction(harness).action?.onClick();
+    await flush();
+    expect(harness.confirmOpts).toEqual([
+      {
+        title: S.MANIFEST_CACHE_CLEAR_CONFIRM_TITLE,
+        body: S.MANIFEST_CACHE_CLEAR_CONFIRM_BODY,
+        okLabel: S.MANIFEST_CACHE_CLEAR_CONFIRM_OK,
+        cancelLabel: S.MANIFEST_CACHE_CLEAR_CONFIRM_CANCEL,
+      },
+    ]);
+  });
+
+  it('cancel leaves the cache alone (F6.4)', async () => {
+    const harness = makeCtx({ confirmResult: false });
+    clearAction(harness).action?.onClick();
+    await flush();
+    expect(harness.confirmCalls).toBe(1);
+    expect(harness.clearCalls).toBe(0);
+  });
+
+  it('confirm clears the cache (F6.3)', async () => {
+    const harness = makeCtx({ confirmResult: true });
+    clearAction(harness).action?.onClick();
+    await flush();
+    expect(harness.clearCalls).toBe(1);
+  });
+
+  it('does not touch the settings', async () => {
+    const harness = makeCtx({ confirmResult: true });
+    clearAction(harness).action?.onClick();
+    await flush();
+    expect(harness.updates).toEqual([]);
   });
 });

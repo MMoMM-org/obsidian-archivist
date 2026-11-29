@@ -6,10 +6,13 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MANIFEST_CACHE_FOLDER,
+  clearCacheWithNotice,
   createManifestPersistence,
   disconnectWithCacheClear,
   runBackupWithCache,
 } from '../../src/services/ManifestCacheWiring';
+import { S } from '../../src/ui/strings';
 import { ManifestCache, type DropboxReader } from '../../src/services/ManifestCache';
 import type { BackupRunResult, CommittedSnapshot } from '../../src/services/BackupService';
 import type { SnapshotManifest } from '../../src/model/Manifest';
@@ -107,7 +110,7 @@ describe('disconnectWithCacheClear', () => {
     const order: string[] = [];
     const cache = { clearAll: vi.fn(async () => { order.push('cache'); return { failed: 0 }; }) };
 
-    const result = await disconnectWithCacheClear(async () => { order.push('tokens'); }, cache);
+    const result = await disconnectWithCacheClear(async () => { order.push('tokens'); }, cache, vi.fn());
 
     expect(order).toEqual(['tokens', 'cache']);
     expect(result).toEqual({ failed: 0 });
@@ -115,16 +118,56 @@ describe('disconnectWithCacheClear', () => {
 
   it('keeps the cache when clearing the tokens fails', async () => {
     const cache = { clearAll: vi.fn(async () => ({ failed: 0 })) };
+    const notify = vi.fn();
 
-    await expect(disconnectWithCacheClear(async () => { throw new Error('EPERM'); }, cache)).rejects.toThrow('EPERM');
+    await expect(disconnectWithCacheClear(async () => { throw new Error('EPERM'); }, cache, notify)).rejects.toThrow('EPERM');
 
     expect(cache.clearAll).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
   });
 
-  it('reports a partial clear', async () => {
+  it('reports a partial clear and shows the partial notice (PRD F6.7)', async () => {
     const cache = { clearAll: vi.fn(async () => ({ failed: 2 })) };
+    const notify = vi.fn();
 
-    expect(await disconnectWithCacheClear(async () => undefined, cache)).toEqual({ failed: 2 });
+    expect(await disconnectWithCacheClear(async () => undefined, cache, notify)).toEqual({ failed: 2 });
+    expect(notify).toHaveBeenCalledExactlyOnceWith(S.MANIFEST_CACHE_CLEAR_PARTIAL(2));
+  });
+
+  it('shows no notice when the cache clear succeeds', async () => {
+    const cache = { clearAll: vi.fn(async () => ({ failed: 0 })) };
+    const notify = vi.fn();
+
+    await disconnectWithCacheClear(async () => undefined, cache, notify);
+
+    expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('clearCacheWithNotice', () => {
+  it('clears the cache and confirms it (PRD F6.3)', async () => {
+    const cache = { clearAll: vi.fn(async () => ({ failed: 0 })) };
+    const notify = vi.fn();
+
+    await clearCacheWithNotice(cache, notify);
+
+    expect(cache.clearAll).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledExactlyOnceWith(S.MANIFEST_CACHE_CLEARED);
+  });
+
+  it('shows the partial notice with the failed count (PRD F6.6)', async () => {
+    const cache = { clearAll: vi.fn(async () => ({ failed: 3 })) };
+    const notify = vi.fn();
+
+    await clearCacheWithNotice(cache, notify);
+
+    expect(notify).toHaveBeenCalledExactlyOnceWith(S.MANIFEST_CACHE_CLEAR_PARTIAL(3));
+  });
+
+  it('the partial notice names the cache folder and the count', () => {
+    expect(S.MANIFEST_CACHE_CLEAR_PARTIAL(3)).toContain(MANIFEST_CACHE_FOLDER);
+    expect(S.MANIFEST_CACHE_CLEAR_PARTIAL(3)).toContain('3 files');
+    expect(S.MANIFEST_CACHE_CLEAR_PARTIAL(1)).toContain('1 file ');
   });
 });
 

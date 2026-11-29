@@ -23,7 +23,12 @@ import { DiagnosticsModal } from './ui/DiagnosticsModal';
 import { MaintenanceScheduler } from './services/MaintenanceScheduler';
 import { StorageProbe } from './services/StorageProbe';
 import { ManifestCache, type ManifestCacheStats } from './services/ManifestCache';
-import { createManifestPersistence, disconnectWithCacheClear, runBackupWithCache } from './services/ManifestCacheWiring';
+import {
+  clearCacheWithNotice,
+  createManifestPersistence,
+  disconnectWithCacheClear,
+  runBackupWithCache,
+} from './services/ManifestCacheWiring';
 import { HistoryLoader } from './services/HistoryLoader';
 import { RestoreService } from './services/RestoreService';
 import { RestoreOperations } from './services/RestoreOperations';
@@ -1307,7 +1312,7 @@ export default class ArchivistPlugin extends Plugin {
         },
         disconnect: async () => {
           // Tokens first, then the local manifest copies (ADR-9).
-          await disconnectWithCacheClear(() => tokenStore.clear(), manifestCache);
+          await disconnectWithCacheClear(() => tokenStore.clear(), manifestCache, notify);
           // Settings tab needs to switch back to the empty-state view.
           await this.settingsTab?.refresh();
         },
@@ -1322,6 +1327,9 @@ export default class ArchivistPlugin extends Plugin {
       },
       getRetentionProfile: () => ({ vault_bytes: 0, avg_edits_per_day: 0 }),
       estimateRetention: () => ({ snapshots: 0, gb: 0 }),
+      manifestCache: {
+        clear: () => clearCacheWithNotice(manifestCache, notify),
+      },
       confirm: (opts) => openConfirm(this.app, opts),
     };
 

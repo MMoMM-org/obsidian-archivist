@@ -9,6 +9,7 @@
 //   - Diagnostic-logging toggle (OFF default — path redaction gate)
 //   - Upload-parallelism slider (1–8, default 2)
 //   - Chunk-size slider (4–64 MB, default 8)
+//   - Clear local manifest cache (destructive action + confirm; spec 003 F6)
 
 import type { SectionHost } from '../SectionHost';
 import type { SettingsContext } from '../context';
@@ -155,6 +156,37 @@ export function renderAdvanced(host: SectionHost, ctx: SettingsContext): void {
     onChange: (v) => {
       return ctx.updateSettings({ advanced: merge(ctx.getSettings().advanced, { chunk_size_mb: v }) });
     },
+  });
+
+  renderClearManifestCache(host, ctx);
+}
+
+// Shown in every connection state (PRD F6.1): the local copies outlive a
+// disconnect if its clear partly failed. Confirm pattern as Dropbox Disconnect.
+function renderClearManifestCache(host: SectionHost, ctx: SettingsContext): void {
+  host.field({
+    kind: 'actionRow',
+    label: S.MANIFEST_CACHE_CLEAR_LABEL,
+    description: S.MANIFEST_CACHE_CLEAR_DESC,
+    aliases: S.ALIASES_MANIFEST_CACHE,
+    actions: [
+      {
+        label: S.MANIFEST_CACHE_CLEAR_BUTTON,
+        destructive: true,
+        onClick: () => {
+          void (async (): Promise<void> => {
+            const ok = await ctx.confirm({
+              title: S.MANIFEST_CACHE_CLEAR_CONFIRM_TITLE,
+              body: S.MANIFEST_CACHE_CLEAR_CONFIRM_BODY,
+              okLabel: S.MANIFEST_CACHE_CLEAR_CONFIRM_OK,
+              cancelLabel: S.MANIFEST_CACHE_CLEAR_CONFIRM_CANCEL,
+            });
+            if (!ok) return;
+            await ctx.manifestCache.clear();
+          })();
+        },
+      },
+    ],
   });
 }
 
