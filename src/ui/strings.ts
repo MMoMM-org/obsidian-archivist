@@ -413,8 +413,9 @@ export const S = {
   MANIFEST_CACHE_CLEAR_CONFIRM_CANCEL: 'Cancel',
   MANIFEST_CACHE_CLEARED: 'Local manifest cache cleared.',
   // Names the folder (ManifestCacheWiring.MANIFEST_CACHE_FOLDER) for manual deletion (PRD F6.6).
-  MANIFEST_CACHE_CLEAR_PARTIAL: (failed: number): string =>
-    `The local manifest cache could not be fully cleared: ${failed} file${failed === 1 ? ' remains' : 's remain'}. Delete the manifest-cache folder in the Archivist plugin folder manually.`,
+  // Count-neutral: a clear that fails as a whole reports `failed: 1` as "unknown".
+  MANIFEST_CACHE_CLEAR_PARTIAL:
+    'Some files in the manifest-cache folder could not be removed. Delete the manifest-cache folder in the Archivist plugin folder manually.',
 
   // ─── Multi-device coordination (F5) ──────────────────────────────
   DEVICE_NOT_DESIGNATED_TITLE: 'This device is not the designated backup device.',

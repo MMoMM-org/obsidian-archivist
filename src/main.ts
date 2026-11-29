@@ -19,10 +19,10 @@ import { VaultIdentity } from './services/VaultIdentity';
 import { AdoptVaultModal } from './ui/AdoptVaultModal';
 import { openConfirm } from './ui/ConfirmModal';
 import { ErrorDetailsModal, type ErrorDetailsRecord } from './ui/ErrorDetailsModal';
-import { DiagnosticsModal } from './ui/DiagnosticsModal';
+import { DiagnosticsModal, manifestCacheDiagnostics } from './ui/DiagnosticsModal';
 import { MaintenanceScheduler } from './services/MaintenanceScheduler';
 import { StorageProbe } from './services/StorageProbe';
-import { ManifestCache, type ManifestCacheStats } from './services/ManifestCache';
+import { ManifestCache } from './services/ManifestCache';
 import {
   clearCacheWithNotice,
   createManifestPersistence,
@@ -136,19 +136,6 @@ function configCodeToBlockReason(code: string): BlockReason | null {
     default:
       return null;
   }
-}
-
-/**
- * Interim mapping of the new cache stats onto the diagnostics line the modal
- * still renders; T3.5 (#134) replaces both with the full tier breakdown.
- */
-function legacyCacheLine(stats: ManifestCacheStats): { cached: number; max: number; hits: number; misses: number } {
-  return {
-    cached: stats.memoryEntries,
-    max: stats.memoryBudget,
-    hits: stats.fromMemory,
-    misses: stats.fromDisk + stats.fromDropbox,
-  };
 }
 
 /**
@@ -1243,6 +1230,7 @@ export default class ArchivistPlugin extends Plugin {
           // Dropbox) — the report says so instead of failing.
           const snapshots = await manifestCache.listSnapshotsNewestFirst().catch(() => null);
           const lastError = lastErrorRef.current;
+          const diskStats = await manifestCache.getDiskStats().catch(() => null);
           new DiagnosticsModal(this.app, {
             input: {
               generatedAt: Date.now(),
@@ -1261,7 +1249,7 @@ export default class ArchivistPlugin extends Plugin {
               skippedCycleAt: fsm.getSkippedCycle(),
               lastError: lastError ? { code: lastError.code, kind: lastError.kind, at: lastError.at } : null,
               snapshots,
-              manifestCache: legacyCacheLine(manifestCache.getStats()),
+              manifestCache: manifestCacheDiagnostics(manifestCache.getStats(), diskStats),
               progress: progressTracker.getSnapshot(),
               settings: cachedRef.settings,
             },

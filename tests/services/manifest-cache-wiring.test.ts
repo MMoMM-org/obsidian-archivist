@@ -131,7 +131,7 @@ describe('disconnectWithCacheClear', () => {
     const notify = vi.fn();
 
     expect(await disconnectWithCacheClear(async () => undefined, cache, notify)).toEqual({ failed: 2 });
-    expect(notify).toHaveBeenCalledExactlyOnceWith(S.MANIFEST_CACHE_CLEAR_PARTIAL(2));
+    expect(notify).toHaveBeenCalledExactlyOnceWith(S.MANIFEST_CACHE_CLEAR_PARTIAL);
   });
 
   it('shows no notice when the cache clear succeeds', async () => {
@@ -155,19 +155,21 @@ describe('clearCacheWithNotice', () => {
     expect(notify).toHaveBeenCalledExactlyOnceWith(S.MANIFEST_CACHE_CLEARED);
   });
 
-  it('shows the partial notice with the failed count (PRD F6.6)', async () => {
+  it('shows the partial notice when files remain (PRD F6.6)', async () => {
     const cache = { clearAll: vi.fn(async () => ({ failed: 3 })) };
     const notify = vi.fn();
 
     await clearCacheWithNotice(cache, notify);
 
-    expect(notify).toHaveBeenCalledExactlyOnceWith(S.MANIFEST_CACHE_CLEAR_PARTIAL(3));
+    expect(notify).toHaveBeenCalledExactlyOnceWith(S.MANIFEST_CACHE_CLEAR_PARTIAL);
   });
 
-  it('the partial notice names the cache folder and the count', () => {
-    expect(S.MANIFEST_CACHE_CLEAR_PARTIAL(3)).toContain(MANIFEST_CACHE_FOLDER);
-    expect(S.MANIFEST_CACHE_CLEAR_PARTIAL(3)).toContain('3 files');
-    expect(S.MANIFEST_CACHE_CLEAR_PARTIAL(1)).toContain('1 file ');
+  it('the partial notice names the cache folder', () => {
+    expect(S.MANIFEST_CACHE_CLEAR_PARTIAL).toContain(MANIFEST_CACHE_FOLDER);
+  });
+
+  it('the partial notice claims no file count, since a failed listing reports an unknown count as 1', () => {
+    expect(S.MANIFEST_CACHE_CLEAR_PARTIAL).not.toMatch(/\d/);
   });
 });
 

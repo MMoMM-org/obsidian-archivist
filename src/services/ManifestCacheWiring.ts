@@ -71,7 +71,7 @@ export type NotifyUser = (message: string) => void;
 type CacheClearer = Pick<ManifestCache, 'clearAll'>;
 
 function partialClearNotice(failed: number): string | null {
-  return failed > 0 ? S.MANIFEST_CACHE_CLEAR_PARTIAL(failed) : null;
+  return failed > 0 ? S.MANIFEST_CACHE_CLEAR_PARTIAL : null;
 }
 
 /**
