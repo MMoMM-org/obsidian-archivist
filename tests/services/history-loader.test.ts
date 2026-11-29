@@ -249,13 +249,13 @@ describe('HistoryLoader — traced table', () => {
     await source.resolve('A');
     expect(source.started).toEqual(['A', 'B', 'C', 'D']);
     expect(delivered(log)).toEqual(['A']);
-    expect(log.progress.at(-1)).toEqual([1, 5]);
+    expect(log.progress[log.progress.length - 1]).toEqual([1, 5]);
 
     // B done: B and C delivered, E starts, progress 3/5
     await source.resolve('B');
     expect(source.started).toEqual(['A', 'B', 'C', 'D', 'E']);
     expect(delivered(log)).toEqual(['A', 'B', 'C']);
-    expect(log.progress.at(-1)).toEqual([3, 5]);
+    expect(log.progress[log.progress.length - 1]).toEqual([3, 5]);
 
     // E done: waits for D
     await source.resolve('E');
@@ -265,7 +265,7 @@ describe('HistoryLoader — traced table', () => {
     await source.resolve('D');
     const result = await done;
     expect(delivered(log)).toEqual(['A', 'B', 'C', 'D', 'E']);
-    expect(log.progress.at(-1)).toEqual([5, 5]);
+    expect(log.progress[log.progress.length - 1]).toEqual([5, 5]);
     expect(result.versions.map((v) => v.snapshot_id)).toEqual(['A', 'B', 'C', 'D', 'E']);
     expect(result).toMatchObject({ total: 5, failed: 0, aborted: false });
   });
@@ -337,7 +337,7 @@ describe('HistoryLoader — window and buffer', () => {
     const result = await done;
     expect(result.failed).toBe(1);
     expect(result.versions.map((v) => v.snapshot_id)).toEqual(['B', 'C']);
-    expect(log.progress.at(-1)).toEqual([3, 3]);
+    expect(log.progress[log.progress.length - 1]).toEqual([3, 3]);
   });
 
   it('rejects a non-positive window or negative reorderBuffer', () => {
@@ -375,7 +375,7 @@ describe('HistoryLoader — events', () => {
     }
     await done;
     expect(delivered(log)).toEqual(ids);
-    expect(log.progress.at(-1)).toEqual([12, 12]);
+    expect(log.progress[log.progress.length - 1]).toEqual([12, 12]);
     const checked = log.progress.map(([c]) => c);
     expect(checked).toEqual([...checked].sort((a, b) => a - b));
   });
@@ -416,7 +416,7 @@ describe('HistoryLoader — edge cases', () => {
     const result = await done;
     expect(delivered(log)).toEqual(['B', 'C']);
     expect(result.failed).toBe(1);
-    expect(log.progress.at(-1)).toEqual([3, 3]);
+    expect(log.progress[log.progress.length - 1]).toEqual([3, 3]);
   });
 
   it('keeps index order for entries with equal created_at', async () => {
@@ -445,39 +445,75 @@ describe('HistoryLoader — edge cases', () => {
 // ---------------------------------------------------------------------------
 
 describe('HistoryLoader — time slicing', () => {
-  it('yields at least once per ~12 ms of work over 264 ready manifests and flushes versions per slice', async () => {
-    const ids = Array.from({ length: 264 }, (_, i) => `S${String(i).padStart(3, '0')}`);
-    const source = new FakeSource(entries(ids));
+  const READY = Array.from({ length: 264 }, (_, i) => `S${String(i).padStart(3, '0')}`);
+
+  /** 264 ready manifests and a clock that advances 1 ms per read, so every step of loader work moves time forward. */
+  function tickingLoader(yieldToHost: () => Promise<void>): { loader: HistoryLoader; logger: RecordingLogger } {
+    const source = new FakeSource(entries(READY));
     source.autoResolve = true;
     const clock = { t: 0 };
+    const logger = recordingLogger();
+    return { logger, loader: new HistoryLoader({ source, logger, now: () => clock.t++, yieldToHost }) };
+  }
+
+  it('yields once per ~12 ms of work over 264 ready manifests and flushes versions per slice', async () => {
     const trace: string[] = [];
-    const yields: number[] = [];
-    // Each clock read advances 1 ms, so every step of loader work moves time forward.
-    const loader = new HistoryLoader({
-      source,
-      logger: recordingLogger(),
-      now: () => clock.t++,
-      yieldToHost: () => {
-        yields.push(clock.t);
-        trace.push('yield');
-        return Promise.resolve();
-      },
+    const { loader } = tickingLoader(() => {
+      trace.push('yield');
+      return Promise.resolve();
     });
     const result = await loader.load(PATH, { onVersions: (v) => trace.push(`versions:${v.length}`) });
 
-    expect(result.versions.map((v) => v.snapshot_id)).toEqual(ids);
-    expect(yields.length).toBeGreaterThanOrEqual(Math.floor(clock.t / 20));
-    const marks = [0, ...yields];
-    for (let i = 1; i < marks.length; i++) {
-      expect(marks[i] - marks[i - 1]).toBeLessThanOrEqual(20);
-    }
+    expect(result.versions.map((v) => v.snapshot_id)).toEqual(READY);
+    // Three clock reads per manifest: a slice passes 12 ms after 5 manifests, so 264 manifests make
+    // 52 full slices (the last 4 are flushed by finish without a yield).
+    const yields = trace.filter((e) => e === 'yield');
+    expect(yields).toHaveLength(52);
+    expect(trace.filter((e) => e === 'versions:5')).toHaveLength(52);
+    expect(trace[trace.length - 1]).toBe('versions:4');
     // The slice's versions are flushed before the loader hands the thread back.
     trace.forEach((event, i) => {
-      if (event === 'yield') expect(trace[i - 1]).toMatch(/^versions:/);
+      if (event === 'yield') expect(trace[i - 1]).toBe('versions:5');
     });
-    expect(trace.filter((e) => e.startsWith('versions')).length).toBeLessThan(264 / 4);
   });
 
+  it('stops at once when aborted while yielded to the host', async () => {
+    const ctrl = new AbortController();
+    const log = recordEvents();
+    let yields = 0;
+    const { loader, logger } = tickingLoader(() => {
+      yields++;
+      if (yields === 2) ctrl.abort();
+      return Promise.resolve();
+    });
+    const result = await loader.load(PATH, log.handlers, ctrl.signal);
+
+    expect(yields).toBe(2);
+    expect(log.events).toEqual([
+      'snapshots:264',
+      'versions:S000,S001,S002,S003,S004',
+      'progress:5/264',
+      'versions:S005,S006,S007,S008,S009',
+      'progress:10/264',
+    ]);
+    expect(result).toMatchObject({ aborted: true, total: 264 });
+    expect(logger.calls.some((c) => c.message === 'history_loaded')).toBe(false);
+  });
+
+  it('does not count the wait for a slow head as main-thread work', async () => {
+    const { source, loader, logger, clock, yields } = setup(entries(['A', 'B']), { window: 2 });
+    const done = loader.load(PATH, {});
+    await flush();
+    clock.t = 5_000; // 5 s idle on the network for A
+    await source.resolve('A');
+    clock.t = 5_003; // and another 3 ms idle for B
+    await source.resolve('B');
+    await done;
+
+    expect(yields).toEqual([]);
+    const payload = logger.calls.find((c) => c.message === 'history_loaded')?.payload;
+    expect(payload).toMatchObject({ longest_task_ms: 0, ms: 5_003 });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -556,6 +592,124 @@ describe('HistoryLoader — abort', () => {
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
+  });
+
+  it('emits no progress and logs nothing when onSnapshots aborts on an empty index', async () => {
+    const { loader, logger } = setup([]);
+    const log = recordEvents();
+    const ctrl = new AbortController();
+    const onSnapshots = log.handlers.onSnapshots;
+    log.handlers.onSnapshots = (s): void => {
+      onSnapshots?.(s);
+      ctrl.abort();
+    };
+    const result = await loader.load(PATH, log.handlers, ctrl.signal);
+    expect(log.events).toEqual(['snapshots:0']);
+    expect(result.aborted).toBe(true);
+    expect(logger.calls.some((c) => c.message === 'history_loaded')).toBe(false);
+  });
+
+  it('emits no final progress and logs nothing when the last onVersions aborts', async () => {
+    const { source, loader, logger } = setup(entries(['A', 'B']), { window: 2 });
+    const log = recordEvents();
+    const ctrl = new AbortController();
+    const onVersions = log.handlers.onVersions;
+    log.handlers.onVersions = (v): void => {
+      onVersions?.(v);
+      ctrl.abort();
+    };
+    const done = loader.load(PATH, log.handlers, ctrl.signal);
+    await flush();
+    await source.resolve('B');
+    await source.resolve('A'); // A and B become deliverable together: one final batch in finish
+    const result = await done;
+    expect(log.events).toEqual(['snapshots:2', 'versions:A,B']);
+    expect(result.aborted).toBe(true);
+    expect(logger.calls.some((c) => c.message === 'history_loaded')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Timer cleanup
+// ---------------------------------------------------------------------------
+
+describe('HistoryLoader — timer cleanup', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+
+  it('leaves no timer after a normal load', async () => {
+    const { source, loader } = setup(entries(['A', 'B', 'C']), { window: 3, itemTimeoutMs: 1_000 });
+    const done = loader.load(PATH, {});
+    await flush();
+    expect(vi.getTimerCount()).toBe(3);
+    for (const id of ['C', 'A', 'B']) await source.resolve(id);
+    await done;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves no timer after an abort with items in flight', async () => {
+    const { loader } = setup(entries(['A', 'B', 'C']), { window: 3, itemTimeoutMs: 1_000 });
+    const ctrl = new AbortController();
+    const done = loader.load(PATH, {}, ctrl.signal);
+    await flush();
+    ctrl.abort();
+    await expect(done).resolves.toMatchObject({ aborted: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves no timer after an index-load failure', async () => {
+    const { source, loader } = setup(entries(['A']), { itemTimeoutMs: 1_000 });
+    source.indexError = new Error('index down');
+    await expect(loader.load(PATH, {})).rejects.toThrow('index down');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores a timed-out item that resolves later: no double count, no duplicate delivery', async () => {
+    // reorderBuffer 0: D cannot start until A is delivered, so it gets a later deadline than A.
+    const { source, loader } = setup(entries(['A', 'B', 'C', 'D']), { window: 3, reorderBuffer: 0, itemTimeoutMs: 1_000 });
+    const log = recordEvents();
+    const done = loader.load(PATH, log.handlers);
+    await flush();
+    await source.resolve('B');
+    await source.resolve('C');
+    await vi.advanceTimersByTimeAsync(1_000); // A times out; only now D starts, with its own deadline at 2 s
+    expect(source.started).toEqual(['A', 'B', 'C', 'D']);
+    const before = [...log.events];
+    await source.resolve('A'); // late result for the timed-out head
+    expect(log.events).toEqual(before);
+    await source.resolve('D');
+    const result = await done;
+    expect(delivered(log)).toEqual(['B', 'C', 'D']);
+    expect(result).toMatchObject({ failed: 1, aborted: false });
+    expect(log.progress[log.progress.length - 1]).toEqual([4, 4]);
+    expect(source.started).toEqual(['A', 'B', 'C', 'D']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Handler errors
+// ---------------------------------------------------------------------------
+
+describe('HistoryLoader — handler errors', () => {
+  it('rejects when a handler throws and starts no further loads or timers afterwards', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { source, loader } = setup(entries(['A', 'B', 'C']), { window: 1, itemTimeoutMs: 1_000 });
+    const handlers: HistoryLoadHandlers = {
+      onVersions: () => {
+        throw new Error('handler broke');
+      },
+    };
+    const done = loader.load(PATH, handlers);
+    const settledDone = done.catch((err: unknown) => err);
+    await flush();
+    await source.resolve('A'); // B starts, A's batch is emitted while blocking on B: the handler throws
+    expect(await settledDone).toEqual(new Error('handler broke'));
+    expect(source.started).toEqual(['A', 'B']);
+    await source.resolve('B'); // a late completion must not pump C
+    expect(source.started).toEqual(['A', 'B']);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

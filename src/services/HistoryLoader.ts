@@ -142,6 +142,8 @@ class HistoryRun {
   private delivered = 0;
   private failed = 0;
   private lastProgress = -1;
+  /** Set once execute() returns or throws; late completions then start nothing. */
+  private closed = false;
   private readonly fromSource: Record<ManifestSource, number> = { memory: 0, disk: 0, dropbox: 0 };
   private readonly t0: number;
   private sliceStart = 0;
@@ -170,6 +172,7 @@ class HistoryRun {
     try {
       return (await this.deliverAll()) ? this.finish() : this.result(true);
     } finally {
+      this.closed = true;
       this.clearTimers();
     }
   }
@@ -179,8 +182,10 @@ class HistoryRun {
     while (this.delivered < this.entries.length) {
       if (this.outcomes[this.delivered] === undefined) {
         this.emit(); // about to block on the head: show what is ready
+        this.endSlice();
         await raceAbort(this.results[this.delivered], this.signal);
         if (this.aborted()) return false;
+        this.sliceStart = this.config.now(); // the network wait is not main-thread work
       }
       this.deliverHead();
       this.pump();
@@ -207,7 +212,7 @@ class HistoryRun {
   /** Flush the slice, hand the thread back, start a new slice. Returns false when aborted meanwhile. */
   private async yieldSlice(): Promise<boolean> {
     this.emit();
-    this.longestTaskMs = Math.max(this.longestTaskMs, this.config.now() - this.sliceStart);
+    this.endSlice();
     await this.config.yieldToHost();
     if (this.aborted()) return false;
     this.sliceStart = this.config.now();
@@ -271,9 +276,12 @@ class HistoryRun {
     }
   }
 
+  /** Final flush and log. A handler that aborts during the flush turns the result into an abort. */
   private finish(): HistoryLoadResult {
+    if (this.aborted()) return this.result(true);
     this.emit();
-    this.longestTaskMs = Math.max(this.longestTaskMs, this.config.now() - this.sliceStart);
+    if (this.aborted()) return this.result(true);
+    this.endSlice();
     const total = this.entries.length;
     if (this.lastProgress !== total) {
       this.lastProgress = total;
@@ -304,8 +312,13 @@ class HistoryRun {
     };
   }
 
+  /** Record the current slice of main-thread work in `longestTaskMs`. */
+  private endSlice(): void {
+    this.longestTaskMs = Math.max(this.longestTaskMs, this.config.now() - this.sliceStart);
+  }
+
   private aborted(): boolean {
-    return this.signal?.aborted === true;
+    return this.closed || this.signal?.aborted === true;
   }
 
   private clearTimers(): void {
