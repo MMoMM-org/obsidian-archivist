@@ -149,36 +149,6 @@ export class ManifestCache implements ManifestLoader {
     return shared ?? this.startLoad(id, resolved, gen);
   }
 
-  /**
-   * Load the manifests of `ids` for a per-path history (File versions view,
-   * Show history command). Order follows `ids`; a missing or corrupt
-   * manifest is skipped so one bad snapshot does not hide the others.
-   *
-   * Logs one diagnostic summary so the cost of opening a long history is
-   * measurable (#134). Hit/miss counts are deltas of the shared counters, so
-   * a concurrent load elsewhere can blur them slightly.
-   */
-  async loadManifestsForHistory(ids: readonly string[]): Promise<SnapshotManifest[]> {
-    const t0 = Date.now();
-    const hits0 = this.counts.fromMemory;
-    const misses0 = this.counts.started;
-    const settled = await Promise.allSettled(ids.map((id) => this.loadManifest(id)));
-    const manifests: SnapshotManifest[] = [];
-    for (const result of settled) {
-      if (result.status === 'fulfilled') manifests.push(result.value);
-    }
-    this.deps.logger.debug('history_manifests_loaded', {
-      snapshot_count: ids.length,
-      loaded: manifests.length,
-      failed: ids.length - manifests.length,
-      cache_hits: this.counts.fromMemory - hits0,
-      cache_misses: this.counts.started - misses0,
-      cache_max: this.budget,
-      ms: Date.now() - t0,
-    });
-    return manifests;
-  }
-
   /** Cache counters for the diagnostics command (#143). Counts since plugin load. */
   getStats(): ManifestCacheStats {
     const { fromMemory, fromDisk, fromDropbox, rejected } = this.counts;

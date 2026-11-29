@@ -133,7 +133,8 @@ describe('Integration — retention across a chain break (#67)', () => {
     expect(snapshotIds(fix)).toEqual(allIds);
 
     // A history load warms memory and disk with every manifest, pruned chain included.
-    expect(await fix.manifestCache.loadManifestsForHistory(allIds)).toHaveLength(5);
+    const entries = await fix.manifestCache.listSnapshotsNewestFirst();
+    await Promise.all(entries.map((e) => fix.manifestCache.loadManifestWithSource(e.id, e)));
     await fix.manifestCache.whenIdle();
     expect(fix.manifestCache.getStats().memoryEntries).toBe(5);
     expect(await cachedIds(manifestDisk)).toEqual([...allIds].sort());

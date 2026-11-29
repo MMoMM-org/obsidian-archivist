@@ -245,6 +245,13 @@ async function sourceOf(cache: ManifestCache, id: string, entry?: SnapshotIndexE
   return (await cache.loadManifestWithSource(id, entry)).source;
 }
 
+/** The calls HistoryLoader makes: the index once, then every manifest with its own entry. Failures are skipped. */
+async function loadLikeHistory(cache: ManifestCache): Promise<SnapshotManifest[]> {
+  const entries = await cache.listSnapshotsNewestFirst();
+  const settled = await Promise.allSettled(entries.map((e) => cache.loadManifestWithSource(e.id, e)));
+  return settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value.manifest] : []));
+}
+
 // ManifestDiskStore uses window.setTimeout; the node env has no window.
 beforeEach(() => {
   vi.stubGlobal('window', globalThis);
@@ -807,7 +814,7 @@ describe('ManifestCache privacy', () => {
     await h1.cache.loadManifest(ID_FULL);
     await h1.cache.loadManifest(ID_OTHER);
     const parseError = await h1.cache.loadManifest(ID_INC).catch((e: unknown) => e);
-    await h1.cache.loadManifestsForHistory([ID_FULL, ID_INC, ID_OTHER]);
+    await loadLikeHistory(h1.cache);
     await h1.flush();
     const h2 = setup({ snaps, persistence: true, adapter });
     expect(await sourceOf(h2.cache, ID_FULL)).toBe('disk');
@@ -983,7 +990,7 @@ describe('ManifestCache identity', () => {
     const s = snap(ID_FULL);
     const h = setup({ snaps: [s], persistence: true, stamp: false });
     const gate = h.dropbox.holdIndex();
-    const history = h.cache.loadManifestsForHistory([ID_FULL]);
+    const history = loadLikeHistory(h.cache);
     await gate.reached;
     const preview = h.cache.loadManifest(ID_FULL);
 
@@ -1002,7 +1009,7 @@ describe('ManifestCache identity', () => {
     const snaps = [snap(ID_FULL), snap(ID_INC, { parent: ID_FULL })];
     const h = setup({ snaps, persistence: true, stamp: false });
 
-    expect(await h.cache.loadManifestsForHistory([ID_FULL, ID_INC])).toHaveLength(2);
+    expect(await loadLikeHistory(h.cache)).toHaveLength(2);
     await h.cache.whenIdle();
 
     expect(logged(h.logger, 'manifest_cache_identity_reset')).toEqual([{}]);
@@ -1435,39 +1442,5 @@ describe('ManifestCache.getStats / getDiskStats (#143, PRD F7.2)', () => {
   it('getDiskStats is null without persistence', async () => {
     const h = setup({ snaps: [] });
     expect(await h.cache.getDiskStats()).toBeNull();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// loadManifestsForHistory (#134) — kept until T3.3 replaces it with HistoryLoader
-// ---------------------------------------------------------------------------
-
-describe('ManifestCache.loadManifestsForHistory (#134)', () => {
-  const a = snap(ID_INC, { parent: ID_FULL });
-  const b = snap(ID_FULL);
-
-  it('returns manifests in the given order and skips ones that fail to load', async () => {
-    const h = setup({ snaps: [a, b] });
-
-    const result = await h.cache.loadManifestsForHistory([ID_INC, 'missing', ID_FULL]);
-
-    expect(result.map((m) => m.id)).toEqual([ID_INC, ID_FULL]);
-  });
-
-  it('logs a summary with load counts and cache hits/misses', async () => {
-    const h = setup({ snaps: [a, b] });
-    await h.cache.loadManifest(ID_INC);
-
-    await h.cache.loadManifestsForHistory([ID_INC, ID_FULL, 'missing']);
-
-    expect(logged(h.logger, 'history_manifests_loaded')).toEqual([{
-      snapshot_count: 3,
-      loaded: 2,
-      failed: 1,
-      cache_hits: 1,
-      cache_misses: 2,
-      cache_max: DEFAULT_BUDGET,
-      ms: expect.any(Number),
-    }]);
   });
 });
