@@ -10,9 +10,16 @@
 //     the entry (ADR-3); an id with no entry never touches the disk (ADR-8).
 //   - Concurrent loads of one id share a single in-flight promise. Its map
 //     entry is removed only while it is still the registered promise.
-//   - Each load captures the cache generation at start; if a clear happened
-//     meanwhile, its result is returned but neither remembered nor persisted
+//   - Each load captures the cache generation at start; if invalidateIndex,
+//     clearAll or an identity reset happened meanwhile, its result is returned
+//     but neither remembered nor persisted, and a stale index is not kept
 //     (ADR-10).
+//   - Every fresh index load checks the disk identity stamp before any disk
+//     read and reconciles: memory drops unlisted ids synchronously, the disk
+//     in the background (ManifestDiskTier, ADR-4). A failing identity check
+//     turns the disk tier off for the session.
+//   - A local commit appends to the loaded index instead of dropping it
+//     (applyCommittedSnapshot, ADR-4).
 //   - Logs carry ids, sources, counts and error codes only — never paths,
 //     error messages or manifest content.
 //
@@ -25,9 +32,9 @@ import { parseSnapshotManifest } from '../model/Manifest';
 import type { SnapshotIndex, SnapshotIndexEntry } from '../model/SnapshotIndex';
 import { parseSnapshotIndex } from '../model/SnapshotIndex';
 import type { Logger } from '../infra/Logger';
-import type { CacheIdentity, ManifestDiskStore } from '../infra/ManifestDiskStore';
-import { errCode } from '../util/errCode';
 import { snapshotPath, snapshotIndexPath } from '../util/paths';
+import { ManifestDiskTier, type DiskPersistence } from './ManifestDiskTier';
+import { matchesEntry } from './ManifestMatch';
 import type { ManifestLoader } from './RestoreService';
 import { WeightedLru } from './WeightedLru';
 
@@ -40,11 +47,7 @@ export interface ManifestCacheDeps {
   vaultPrefix: string;
   logger: Logger;
   /** Absent → memory-only (existing tests, harness without disk). */
-  persistence?: {
-    store: ManifestDiskStore;
-    /** vault_prefix + current vault_id */
-    getIdentity: () => Promise<CacheIdentity>;
-  };
+  persistence?: DiskPersistence;
   /** Memory-tier budget in weight units (1 + file count per manifest). */
   memoryBudgetWeight?: number;
 }
@@ -59,6 +62,20 @@ interface SourcedManifest {
 interface LoadedIndex {
   index: SnapshotIndex;
   byId: Map<string, SnapshotIndexEntry>;
+}
+
+export interface ManifestCacheStats {
+  /** manifests held in memory */
+  memoryEntries: number;
+  /** sum of weights (1 + file count) */
+  memoryWeight: number;
+  memoryBudget: number;
+  /** session counters */
+  fromMemory: number;
+  fromDisk: number;
+  fromDropbox: number;
+  /** local copies discarded (corrupt / mismatch) */
+  rejected: number;
 }
 
 /**
@@ -80,31 +97,24 @@ function parseLocalCopy(text: string): SnapshotManifest | null {
   }
 }
 
-/**
- * True when `m` is the manifest `e` describes. The index stores
- * `blob_hashes = uniqueHashes(manifest)` (BackupService), so the file-hash
- * set must equal it exactly: a swapped hash would restore a different blob.
- */
-export function matchesEntry(m: SnapshotManifest, e: SnapshotIndexEntry, prefix: string): boolean {
-  if (m.id !== e.id || m.type !== e.type || m.parent_id !== e.parent_id) return false;
-  if (m.created_at !== e.created_at || m.device_id !== e.device_id || m.vault_prefix !== prefix) return false;
-  const hashes = new Set(Object.values(m.files).map((f) => f.hash));
-  return hashes.size === e.blob_hashes.length && e.blob_hashes.every((h) => hashes.has(h));
-}
-
 export class ManifestCache implements ManifestLoader {
   private indexCache: LoadedIndex | null = null;
   private indexPromise: Promise<LoadedIndex> | null = null;
   private readonly budget: number;
   private readonly memory: WeightedLru<SnapshotManifest>;
   private readonly inFlight = new Map<string, Promise<SourcedManifest>>();
-  /** Bumped by every clear; loads compare it with the value they started with (ADR-10). */
+  /** Bumped by invalidateIndex, clearAll and an identity reset; loads compare it with their start value (ADR-10). */
   private generation = 0;
+  private readonly disk: ManifestDiskTier;
   private readonly counts = { fromMemory: 0, fromDisk: 0, fromDropbox: 0, rejected: 0, started: 0 };
 
   constructor(private readonly deps: ManifestCacheDeps) {
     this.budget = deps.memoryBudgetWeight ?? DEFAULT_MEMORY_BUDGET_WEIGHT;
     this.memory = new WeightedLru(this.budget);
+    this.disk = new ManifestDiskTier(deps.persistence, deps.logger, () => {
+      this.generation += 1; // copies of another identity must not be remembered (ADR-10)
+      this.dropManifests();
+    });
   }
 
   /**
@@ -162,13 +172,27 @@ export class ManifestCache implements ManifestLoader {
   }
 
   /** Cache counters for the diagnostics command (#143). Counts since plugin load. */
-  getStats(): { cached: number; max: number; hits: number; misses: number } {
+  getStats(): ManifestCacheStats {
+    const { fromMemory, fromDisk, fromDropbox, rejected } = this.counts;
     return {
-      cached: this.memory.size,
-      max: this.budget,
-      hits: this.counts.fromMemory,
-      misses: this.counts.started,
+      memoryEntries: this.memory.size,
+      memoryWeight: this.memory.weight,
+      memoryBudget: this.budget,
+      fromMemory,
+      fromDisk,
+      fromDropbox,
+      rejected,
     };
+  }
+
+  /** Count and bytes of the disk copies; null without a disk tier or when the folder cannot be read. */
+  getDiskStats(): Promise<{ count: number; bytes: number } | null> {
+    return this.disk.stats();
+  }
+
+  /** Tests/diagnostics: resolves once background reconciliation and queued disk work are done. */
+  whenIdle(): Promise<void> {
+    return this.disk.whenIdle();
   }
 
   /** Return a newest-first copy of the cached index entries. */
@@ -180,13 +204,25 @@ export class ManifestCache implements ManifestLoader {
   }
 
   /**
-   * Clear both the index and the in-memory manifests. Called after a local
-   * commitSnapshot so the next query sees the new manifest + index.
-   * Disk copies stay: they are re-validated against the next index.
+   * Drop the index only (retention, repair, vault id change). Memory and disk
+   * copies stay; the next index load reconciles them and re-checks identity.
    */
-  invalidate(): void {
-    this.resetMemory();
+  invalidateIndex(): void {
+    this.dropIndex();
     this.deps.logger.debug('manifest_cache_invalidated', {});
+  }
+
+  /**
+   * After a local commit (ADR-4): append `entry` to the loaded index, or
+   * invalidate when an index download is in flight (its result may predate
+   * the append). Seeds memory and disk in every case; no generation bump.
+   */
+  applyCommittedSnapshot(entry: SnapshotIndexEntry, manifest: SnapshotManifest): void {
+    if (this.indexCache) this.appendEntry(this.indexCache, entry);
+    else if (this.indexPromise) this.invalidateIndex();
+    this.remember(entry.id, manifest);
+    this.persist(entry.id, manifest);
+    this.deps.logger.debug('manifest_cache_committed', { id: entry.id });
   }
 
   /**
@@ -195,27 +231,33 @@ export class ManifestCache implements ManifestLoader {
    * Resolves with the number of disk files that could not be removed.
    */
   async clearAll(): Promise<{ failed: number }> {
-    this.resetMemory();
-    this.inFlight.clear();
-    const { count, code } = await this.clearDisk();
-    this.deps.logger.debug('manifest_cache_cleared', code === undefined ? { failed: count } : { failed: count, code });
-    return { failed: count };
+    this.dropIndex();
+    this.dropManifests();
+    const { failed, code } = await this.disk.clear();
+    this.deps.logger.debug('manifest_cache_cleared', code === undefined ? { failed } : { failed, code });
+    return { failed };
   }
 
   // ---- Internals -------------------------------------------------------------
 
-  /** Start a new generation and drop the index and the memory tier. */
-  private resetMemory(): void {
+  /** Start a new generation without an index; the next index load re-checks identity. */
+  private dropIndex(): void {
     this.generation += 1;
     this.indexCache = null;
     this.indexPromise = null;
+    this.disk.forgetIdentity();
+  }
+
+  /** Forget memory and in-flight references; running loads still settle for their callers. */
+  private dropManifests(): void {
     this.memory.clear();
+    this.inFlight.clear();
   }
 
   private loadIndex(): Promise<LoadedIndex> {
     if (this.indexCache) return Promise.resolve(this.indexCache);
     if (this.indexPromise) return this.indexPromise;
-    const pending = this.downloadIndex();
+    const pending = this.downloadIndex(this.generation);
     this.indexPromise = pending;
     const release = (): void => {
       // Success or failure, drop the latch so a later caller can retry.
@@ -225,13 +267,18 @@ export class ManifestCache implements ManifestLoader {
     return pending;
   }
 
-  private async downloadIndex(): Promise<LoadedIndex> {
+  /** Identity check and download run in parallel; the index is kept only if no other generation started. */
+  private async downloadIndex(gen: number): Promise<LoadedIndex> {
     const t0 = Date.now();
-    const raw = await this.deps.dropbox.downloadJson(snapshotIndexPath(this.deps.vaultPrefix));
+    const [identity, raw] = await Promise.all([
+      this.disk.check(),
+      this.deps.dropbox.downloadJson(snapshotIndexPath(this.deps.vaultPrefix)),
+    ]);
     const t1 = Date.now();
     const index = parseSnapshotIndex(raw);
     const loaded: LoadedIndex = { index, byId: new Map(index.snapshots.map((s) => [s.id, s])) };
-    this.indexCache = loaded;
+    // An identity reset bumped the generation once on this load's behalf.
+    if (this.generation === gen + (identity === 'reset' ? 1 : 0)) this.adoptIndex(loaded);
     this.deps.logger.debug('snapshot_index_loaded', {
       snapshot_count: index.snapshots.length,
       blob_hash_count: index.snapshots.reduce((n, s) => n + s.blob_hashes.length, 0),
@@ -239,6 +286,23 @@ export class ManifestCache implements ManifestLoader {
       parse_ms: Date.now() - t1,
     });
     return loaded;
+  }
+
+  /** Keep `loaded` and reconcile: memory synchronously, disk in the background. */
+  private adoptIndex(loaded: LoadedIndex): void {
+    this.indexCache = loaded;
+    for (const id of this.memory.keys()) {
+      if (!loaded.byId.has(id)) this.memory.delete(id);
+    }
+    const gen = this.generation;
+    this.disk.reconcile(loaded.byId, () => gen === this.generation);
+  }
+
+  /** In place, so a running reconcile sees the new id in `byId` and keeps its disk copy. */
+  private appendEntry(loaded: LoadedIndex, entry: SnapshotIndexEntry): void {
+    if (loaded.byId.has(entry.id)) return;
+    loaded.byId.set(entry.id, entry);
+    loaded.index = { ...loaded.index, snapshots: [...loaded.index.snapshots, entry] };
   }
 
   /** Memory hits are validated against the entry exactly like disk copies (ADR-3). */
@@ -280,8 +344,8 @@ export class ManifestCache implements ManifestLoader {
 
   /** The disk copy of `id` when it matches `entry`; a bad copy is counted, logged by reason and removed. */
   private async readLocal(id: string, entry: SnapshotIndexEntry, gen: number): Promise<SnapshotManifest | null> {
-    const store = this.diskStore();
-    if (!store) return null;
+    const store = this.disk.store;
+    if (!store || (await this.disk.ready()) === 'off') return null;
     const text = await store.read(id);
     if (text === null) return null;
     const local = parseLocalCopy(text);
@@ -292,7 +356,7 @@ export class ManifestCache implements ManifestLoader {
     }
     this.counts.rejected += 1;
     this.deps.logger.debug('manifest_cache_rejected', { id, reason: local ? 'mismatch' : 'corrupt' });
-    void store.remove(id); // queued, so it runs before the re-write of the download
+    this.disk.remove(id); // queued, so it runs before the re-write of the download
     return null;
   }
 
@@ -330,21 +394,6 @@ export class ManifestCache implements ManifestLoader {
 
   /** Fire-and-forget: the store logs write failures by code and never rejects. */
   private persist(id: string, manifest: SnapshotManifest): void {
-    void this.diskStore()?.write(id, JSON.stringify(manifest));
-  }
-
-  /** The disk tier, or null when none is configured. */
-  private diskStore(): ManifestDiskStore | null {
-    return this.deps.persistence?.store ?? null;
-  }
-
-  private async clearDisk(): Promise<{ count: number; code?: string }> {
-    const persistence = this.deps.persistence;
-    if (!persistence) return { count: 0 };
-    try {
-      return { count: (await persistence.store.clear(await persistence.getIdentity())).failed };
-    } catch (err) {
-      return { count: 1, code: errCode(err) }; // how many files remain is unknown
-    }
+    this.disk.write(id, JSON.stringify(manifest));
   }
 }

@@ -26,6 +26,8 @@ import { RetentionService } from '../../src/services/RetentionService';
 import { GCService } from '../../src/services/GCService';
 import { MaintenanceScheduler } from '../../src/services/MaintenanceScheduler';
 import { ManifestCache } from '../../src/services/ManifestCache';
+import { ManifestDiskStore } from '../../src/infra/ManifestDiskStore';
+import type { FakeDataAdapter } from '../fixtures/fake-data-adapter';
 import { testSetTimeoutFn, testClearTimeoutFn } from '../fixtures/fsm-timers';
 import { RestoreService } from '../../src/services/RestoreService';
 import { RestoreOperations } from '../../src/services/RestoreOperations';
@@ -253,7 +255,11 @@ export interface FixtureConfig {
   };
   settings?: Partial<PluginSettings>;
   now?: () => number;
+  /** Gives the manifest cache a disk tier in MANIFEST_CACHE_DIR on this adapter (one per fixture). */
+  manifestDisk?: FakeDataAdapter;
 }
+
+export const MANIFEST_CACHE_DIR = '.obsidian/plugins/archivist/manifest-cache';
 
 export interface Fixture {
   // Core services
@@ -378,6 +384,12 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     dropbox: mockDropbox as unknown as Parameters<typeof ManifestCache>[0]['dropbox'],
     vaultPrefix,
     logger,
+    persistence: config.manifestDisk
+      ? {
+        store: new ManifestDiskStore({ adapter: config.manifestDisk, dir: MANIFEST_CACHE_DIR, logger }),
+        getIdentity: async () => ({ vaultPrefix, vaultId: null }),
+      }
+      : undefined,
   });
 
   const restoreService = new RestoreService({
@@ -488,13 +500,13 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
       const now = Date.now();
       lastCommit.full = now;
       lastCommit.inc = null;
-      manifestCache.invalidate();
+      manifestCache.invalidateIndex();
     },
 
     async triggerInc() {
       await backupService.runIncremental();
       lastCommit.inc = Date.now();
-      manifestCache.invalidate();
+      manifestCache.invalidateIndex();
     },
 
     paths,

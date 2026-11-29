@@ -16,9 +16,14 @@
 //   - Daily-1 window on day 3 keeps the newest snapshot, inc-B1.
 //   - Chain integrity walks inc-B1 → full-B and stops.
 //   - Kept {full-B, inc-B1}; pruned {full-A, inc-A1, inc-A2}.
+//
+// The manifest cache has a disk tier and is warmed by a history load before
+// retention, so the test also proves the pruned chain leaves memory and disk
+// once the index is reloaded (spec 003, ADR-4, PRD F5.1).
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createArchivistFixture, type Fixture, type SnapshotIndex } from './_harness';
+import { createArchivistFixture, MANIFEST_CACHE_DIR, type Fixture, type SnapshotIndex } from './_harness';
+import { FakeDataAdapter } from '../fixtures/fake-data-adapter';
 
 const DAY1 = '2026-03-02T10:00:00.000Z';
 
@@ -48,6 +53,16 @@ function newestId(fix: Fixture): string {
   return ids[ids.length - 1]!;
 }
 
+/** Snapshot ids with a manifest file in the disk tier, sorted. */
+async function cachedIds(adapter: FakeDataAdapter): Promise<string[]> {
+  const { files } = await adapter.list(MANIFEST_CACHE_DIR);
+  return files
+    .map((p) => p.slice(MANIFEST_CACHE_DIR.length + 1))
+    .filter((name) => name !== 'meta.json')
+    .map((name) => name.replace(/\.json$/, ''))
+    .sort();
+}
+
 /** Run the auto-retention job and wait for it to finish. */
 async function runAutoRetention(fix: Fixture): Promise<void> {
   const done = new Promise<string>((resolve) => {
@@ -64,13 +79,17 @@ async function runAutoRetention(fix: Fixture): Promise<void> {
 describe('Integration — retention across a chain break (#67)', () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('auto-retention prunes the orphaned chain and keeps the live one', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(at(DAY1));
+    vi.stubGlobal('window', globalThis); // ManifestDiskStore's read deadline uses window.setTimeout
+    const manifestDisk = new FakeDataAdapter();
 
     const fix = await createArchivistFixture({
+      manifestDisk,
       initialFiles: [
         { path: 'notes/a.md', content: 'a v1' },
         { path: 'notes/b.md', content: 'b v1' },
@@ -113,6 +132,15 @@ describe('Integration — retention across a chain break (#67)', () => {
     expect(new Set(allIds).size).toBe(5);
     expect(snapshotIds(fix)).toEqual(allIds);
 
+    // A history load warms memory and disk with every manifest, pruned chain included.
+    // Index first, as HistoryLoader does: the first index load stamps the empty folder
+    // (an identity reset), and loads already waiting on it are not cached (ADR-10).
+    await fix.manifestCache.ensureIndexLoaded();
+    expect(await fix.manifestCache.loadManifestsForHistory(allIds)).toHaveLength(5);
+    await fix.manifestCache.whenIdle();
+    expect(fix.manifestCache.getStats().memoryEntries).toBe(5);
+    expect(await cachedIds(manifestDisk)).toEqual([...allIds].sort());
+
     // Day 3 — a backup with nothing to commit, then auto-retention.
     vi.setSystemTime(at(DAY1, -60, 2));
     await fix.triggerInc();
@@ -129,8 +157,15 @@ describe('Integration — retention across a chain break (#67)', () => {
       expect(fix.mockDropbox.store.has(fix.paths.snapshot(id)), id).toBe(true);
     }
 
+    // Reloading the index drops the pruned chain from memory and disk.
+    fix.manifestCache.invalidateIndex();
+    await fix.manifestCache.ensureIndexLoaded();
+    await fix.manifestCache.whenIdle();
+    expect(fix.manifestCache.getStats().memoryEntries).toBe(2);
+    expect(await cachedIds(manifestDisk)).toEqual([fullB, incB1].sort());
+    await expect(fix.manifestCache.loadManifest(fullA)).rejects.toMatchObject({ code: 'PATH_NOT_FOUND' });
+
     // The surviving chain still restores the day-2 vault state.
-    fix.manifestCache.invalidate();
     const state = await fix.restoreService.materializeVaultStateAt(incB1);
     expect(Object.keys(state).sort()).toEqual(['notes/a.md', 'notes/b.md']);
     const a = await fix.restoreService.fetchContent(incB1, 'notes/a.md');

@@ -86,6 +86,18 @@ describe('WeightedLru', () => {
     expect(lru.weight).toBe(0);
   });
 
+  it('keys() lists least recently used first and allows deleting while iterating', () => {
+    const lru = new WeightedLru<string>(10);
+    lru.set('a', 'A', 1);
+    lru.set('b', 'B', 1);
+    lru.set('c', 'C', 1);
+    lru.get('a');
+
+    expect(lru.keys()).toEqual(['b', 'c', 'a']);
+    for (const key of lru.keys()) lru.delete(key);
+    expect(lru.size).toBe(0);
+  });
+
   it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])('rejects budget %s', (budget) => {
     expect(() => new WeightedLru<string>(budget)).toThrow(RangeError);
   });

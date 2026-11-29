@@ -22,7 +22,7 @@ import { ErrorDetailsModal, type ErrorDetailsRecord } from './ui/ErrorDetailsMod
 import { DiagnosticsModal } from './ui/DiagnosticsModal';
 import { MaintenanceScheduler } from './services/MaintenanceScheduler';
 import { StorageProbe } from './services/StorageProbe';
-import { ManifestCache } from './services/ManifestCache';
+import { ManifestCache, type ManifestCacheStats } from './services/ManifestCache';
 import { RestoreService } from './services/RestoreService';
 import { RestoreOperations } from './services/RestoreOperations';
 import { NoticeCenter } from './ui/NoticeCenter';
@@ -128,6 +128,19 @@ function configCodeToBlockReason(code: string): BlockReason | null {
     default:
       return null;
   }
+}
+
+/**
+ * Interim mapping of the new cache stats onto the diagnostics line the modal
+ * still renders; T3.5 (#134) replaces both with the full tier breakdown.
+ */
+function legacyCacheLine(stats: ManifestCacheStats): { cached: number; max: number; hits: number; misses: number } {
+  return {
+    cached: stats.memoryEntries,
+    max: stats.memoryBudget,
+    hits: stats.fromMemory,
+    misses: stats.fromDisk + stats.fromDropbox,
+  };
 }
 
 /**
@@ -510,7 +523,7 @@ export default class ArchivistPlugin extends Plugin {
     // the on-Dropbox snapshot index but the Backup Browser keeps showing
     // the stale list (it reads from ManifestCache's in-process copy)
     // until the plugin reloads.
-    manifestCacheInvalidator.invalidate = (): void => manifestCache.invalidate();
+    manifestCacheInvalidator.invalidate = (): void => manifestCache.invalidateIndex();
 
     const restoreService = new RestoreService({
       loader: manifestCache,
@@ -695,7 +708,8 @@ export default class ArchivistPlugin extends Plugin {
             lastCommitRef.inc = now;
           }
 
-          manifestCache.invalidate();
+          // T3.1 (#134) switches this to applyCommittedSnapshot with the run's committed entry.
+          manifestCache.invalidateIndex();
           // Clear the chain-recovery banner if it was raised — recovery FULL
           // just succeeded. Idempotent when no banner exists.
           noticeCenter.clearPersistent('CHAIN_RECOVERY');
@@ -1235,7 +1249,7 @@ export default class ArchivistPlugin extends Plugin {
               skippedCycleAt: fsm.getSkippedCycle(),
               lastError: lastError ? { code: lastError.code, kind: lastError.kind, at: lastError.at } : null,
               snapshots,
-              manifestCache: manifestCache.getStats(),
+              manifestCache: legacyCacheLine(manifestCache.getStats()),
               progress: progressTracker.getSnapshot(),
               settings: cachedRef.settings,
             },

@@ -33,6 +33,11 @@ export class WeightedLru<V> {
     return this.total;
   }
 
+  /** A snapshot of the keys, least recently used first; safe to delete while iterating. */
+  keys(): string[] {
+    return [...this.slots.keys()];
+  }
+
   /** Returns the value and marks it most recently used. */
   get(key: string): V | undefined {
     const slot = this.slots.get(key);

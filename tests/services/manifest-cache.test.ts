@@ -111,9 +111,10 @@ function makeDropbox(snaps: Snap[], opts: { indexError?: Error } = {}) {
 
   const downloadJson = vi.fn(async (path: string): Promise<unknown> => {
     if (path.endsWith('snapshot_index.json')) {
+      const index = indexOf(snaps.map((s) => s.entry)); // taken before the gate, like a request already sent
       await passGate(INDEX_GATE);
       if (opts.indexError) throw opts.indexError;
-      return indexOf(snaps.map((s) => s.entry));
+      return index;
     }
     const match = /snapshots\/(.+)\.json$/.exec(path);
     if (!match) throw new Error('fixture: unexpected path');
@@ -151,6 +152,9 @@ function makeDropbox(snaps: Snap[], opts: { indexError?: Error } = {}) {
     snapshotDownloads(): number {
       return downloadJson.mock.calls.filter(([p]) => String(p).includes('/snapshots/')).length;
     },
+    indexDownloads(): number {
+      return downloadJson.mock.calls.filter(([p]) => String(p).endsWith('snapshot_index.json')).length;
+    },
   };
 }
 
@@ -172,18 +176,33 @@ function filePath(id: string): string {
   return `${DIR}/${id}.json`;
 }
 
+const META_PATH = `${DIR}/meta.json`;
+
+function stampOf(identity: CacheIdentity): string {
+  return JSON.stringify({ schema: 1, vault_prefix: identity.vaultPrefix, vault_id: identity.vaultId });
+}
+
+async function folderFiles(adapter: FakeDataAdapter): Promise<string[]> {
+  return (await adapter.list(DIR)).files.sort();
+}
+
 interface SetupOptions {
   snaps: Snap[];
   persistence?: boolean;
   budget?: number;
   adapter?: FakeDataAdapter;
   indexError?: Error;
+  /** Default true: seed a meta.json stamp for IDENTITY unless the adapter already has one. */
+  stamp?: boolean;
 }
 
 function setup(opts: SetupOptions) {
   const logger = makeLogger();
   const dropbox = makeDropbox(opts.snaps, { indexError: opts.indexError });
   const adapter = opts.adapter ?? new FakeDataAdapter({ now: () => 1_000 });
+  if (opts.persistence && opts.stamp !== false && adapter.peekFile(META_PATH) === undefined) {
+    adapter.seedFile(META_PATH, stampOf(IDENTITY));
+  }
   const store = new ManifestDiskStore({ adapter, dir: DIR, logger });
   const queued: Promise<unknown>[] = [];
   for (const op of ['write', 'remove'] as const) {
@@ -195,11 +214,13 @@ function setup(opts: SetupOptions) {
     });
   }
   const readSpy = vi.spyOn(store, 'read');
+  const identity = { current: IDENTITY };
+  const getIdentity = vi.fn(async (): Promise<CacheIdentity> => identity.current);
   const cache = new ManifestCache({
     dropbox: dropbox.reader,
     vaultPrefix: PREFIX,
     logger,
-    persistence: opts.persistence ? { store, getIdentity: async () => IDENTITY } : undefined,
+    persistence: opts.persistence ? { store, getIdentity } : undefined,
     memoryBudgetWeight: opts.budget,
   });
   return {
@@ -209,6 +230,8 @@ function setup(opts: SetupOptions) {
     store,
     logger,
     readSpy,
+    identity,
+    getIdentity,
     /** Awaits every queued disk write/remove issued so far. */
     flush: async (): Promise<void> => {
       await Promise.all(queued);
@@ -433,7 +456,7 @@ describe('ManifestCache downloads', () => {
     expect(second.source).toBe('dropbox');
     expect(h.store.write).not.toHaveBeenCalled();
     expect(h.adapter.peekFile(filePath(ID_INC))).toBeUndefined();
-    expect(h.cache.getStats().cached).toBe(0); // never servable, so it costs no budget
+    expect(h.cache.getStats().memoryEntries).toBe(0); // never servable, so it costs no budget
   });
 
   it('survives ENOSPC with a truncated file; the next session rejects the copy and re-downloads', async () => {
@@ -468,6 +491,8 @@ describe('ManifestCache downloads', () => {
   it('never touches the disk for an id without an index entry', async () => {
     const h = setup({ snaps: [snap(ID_FULL)], persistence: true });
     h.dropbox.manifests.set(ID_OTHER, snap(ID_OTHER).manifest);
+    await h.cache.ensureIndexLoaded(); // identity check and reconciliation touch the folder by design
+    await h.cache.whenIdle();
     const spies = ADAPTER_OPS.map((op) => vi.spyOn(h.adapter, op));
 
     expect((await h.cache.loadManifest(ID_OTHER)).id).toBe(ID_OTHER);
@@ -475,7 +500,7 @@ describe('ManifestCache downloads', () => {
 
     expect(h.readSpy).not.toHaveBeenCalled();
     expect(h.store.write).not.toHaveBeenCalled();
-    expect(h.cache.getStats().cached).toBe(0);
+    expect(h.cache.getStats().memoryEntries).toBe(0);
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   });
 });
@@ -556,7 +581,7 @@ describe('ManifestCache request sharing', () => {
     await h.flush();
 
     expect(h.store.write).not.toHaveBeenCalled();
-    expect(h.cache.getStats().cached).toBe(0);
+    expect(h.cache.getStats().memoryEntries).toBe(0);
     expect(await sourceOf(h.cache, ID_FULL)).not.toBe('memory');
   });
 
@@ -625,7 +650,7 @@ describe('ManifestCache request sharing', () => {
 
     expect(result.source).toBe('disk');
     expect(result.manifest).toEqual(s.manifest);
-    expect(h.cache.getStats().cached).toBe(0);
+    expect(h.cache.getStats().memoryEntries).toBe(0);
     expect(await sourceOf(h.cache, ID_FULL)).toBe('dropbox');
   });
 
@@ -641,7 +666,7 @@ describe('ManifestCache request sharing', () => {
     await h.flush();
 
     expect(h.store.write).not.toHaveBeenCalled();
-    expect(h.cache.getStats().cached).toBe(0);
+    expect(h.cache.getStats().memoryEntries).toBe(0);
   });
 
   it('clearAll drops memory and disk copies', async () => {
@@ -784,27 +809,377 @@ describe('ManifestCache.listSnapshotsNewestFirst', () => {
 });
 
 // ---------------------------------------------------------------------------
-// invalidate (kept until T2.2 splits it into invalidateIndex / clearAll)
+// invalidateIndex (ADR-4): drops the index only; memory is reconciled on reload
 // ---------------------------------------------------------------------------
 
-describe('ManifestCache.invalidate', () => {
-  it('clears both caches; next ensureIndexLoaded re-downloads', async () => {
+describe('ManifestCache.invalidateIndex', () => {
+  it('drops the index; the next ensureIndexLoaded re-downloads it', async () => {
     const h = setup({ snaps: [snap(ID_FULL)] });
     await h.cache.ensureIndexLoaded();
 
-    h.cache.invalidate();
+    h.cache.invalidateIndex();
     await h.cache.ensureIndexLoaded();
-    expect(h.dropbox.downloadJson).toHaveBeenCalledTimes(2);
+
+    expect(h.dropbox.indexDownloads()).toBe(2);
+    expect(logged(h.logger, 'manifest_cache_invalidated')).toEqual([{}]);
   });
 
-  it('clears cached manifests; next loadManifest re-downloads index and manifest', async () => {
+  it('keeps listed manifests: the next load re-downloads only the index', async () => {
     const h = setup({ snaps: [snap(ID_FULL)] });
     await h.cache.loadManifest(ID_FULL);
-    const callsBefore = h.dropbox.downloadJson.mock.calls.length;
 
-    h.cache.invalidate();
+    h.cache.invalidateIndex();
+
+    expect(await sourceOf(h.cache, ID_FULL)).toBe('memory');
+    expect(h.dropbox.indexDownloads()).toBe(2);
+    expect(h.dropbox.snapshotDownloads()).toBe(1);
+  });
+
+  it('the old invalidate() is gone (split into invalidateIndex and clearAll)', () => {
+    const h = setup({ snaps: [] });
+    expect('invalidate' in h.cache).toBe(false);
+  });
+
+  it('prune regression: a pruned id is not served from memory or disk after invalidateIndex', async () => {
+    const full = snap(ID_FULL);
+    const pruned = snap(ID_INC, { parent: ID_FULL });
+    const snaps = [full, pruned];
+    const h = setup({ snaps, persistence: true });
     await h.cache.loadManifest(ID_FULL);
-    expect(h.dropbox.downloadJson.mock.calls.length - callsBefore).toBe(2);
+    await h.cache.loadManifest(ID_INC);
+    await h.cache.whenIdle();
+    expect(h.adapter.peekFile(filePath(ID_INC))).toBeDefined();
+
+    snaps.splice(1, 1); // retention removes P from the index …
+    h.dropbox.manifests.delete(ID_INC); // … and from Dropbox
+    h.cache.invalidateIndex();
+    h.readSpy.mockClear();
+
+    await expect(h.cache.loadManifest(ID_INC)).rejects.toMatchObject({ code: 'PATH_NOT_FOUND' });
+    await h.cache.whenIdle();
+
+    expect(h.readSpy).not.toHaveBeenCalled();
+    expect(h.cache.getStats().memoryEntries).toBe(1);
+    expect(h.adapter.peekFile(filePath(ID_INC))).toBeUndefined();
+  });
+
+  it('an invalidateIndex during an in-flight index download keeps the stale result out of the cache', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)] });
+    const gate = h.dropbox.holdIndex();
+    const stale = h.cache.ensureIndexLoaded();
+    await gate.reached;
+
+    h.cache.invalidateIndex();
+    gate.release();
+    await stale;
+    await h.cache.ensureIndexLoaded();
+
+    expect(h.dropbox.indexDownloads()).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Identity check on index load (ADR-2, ADR-4)
+// ---------------------------------------------------------------------------
+
+describe('ManifestCache identity', () => {
+  it('concurrent index loads run getIdentity, ensureIdentity and reconciliation once, before any disk read', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s], persistence: true });
+    h.adapter.seedFile(filePath(ID_FULL), JSON.stringify(s.manifest));
+    const ensureIdentity = vi.spyOn(h.store, 'ensureIdentity');
+    const listIds = vi.spyOn(h.store, 'listIds');
+
+    const [, , , source] = await Promise.all([
+      h.cache.ensureIndexLoaded(),
+      h.cache.ensureIndexLoaded(),
+      h.cache.listSnapshotsNewestFirst(),
+      sourceOf(h.cache, ID_FULL),
+    ]);
+    await h.cache.whenIdle();
+
+    expect(source).toBe('disk');
+    expect(h.getIdentity).toHaveBeenCalledTimes(1);
+    expect(ensureIdentity).toHaveBeenCalledTimes(1);
+    expect(listIds).toHaveBeenCalledTimes(1);
+    expect(h.readSpy).toHaveBeenCalledTimes(1);
+    expect(ensureIdentity.mock.invocationCallOrder[0]).toBeLessThan(h.readSpy.mock.invocationCallOrder[0]);
+  });
+
+  it('a pinned load before any index load still checks the identity before reading the disk', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s], persistence: true });
+    h.adapter.seedFile(filePath(ID_FULL), JSON.stringify(s.manifest));
+    h.identity.current = { vaultPrefix: PREFIX, vaultId: 'vid-other' };
+
+    expect(await sourceOf(h.cache, ID_FULL, s.entry)).toBe('dropbox');
+    expect(h.getIdentity).toHaveBeenCalledTimes(1);
+  });
+
+  it('an identity reset clears memory and bumps the generation', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s], persistence: true });
+    await h.cache.loadManifest(ID_FULL);
+    await h.cache.whenIdle();
+
+    h.identity.current = { vaultPrefix: PREFIX, vaultId: 'vid-2' }; // adoption
+    h.cache.invalidateIndex();
+    const raced = await h.cache.loadManifestWithSource(ID_FULL); // its gen predates the reset
+    await h.cache.whenIdle();
+
+    expect(raced.source).toBe('dropbox');
+    expect(logged(h.logger, 'manifest_cache_identity_reset')).toEqual([{}]);
+    expect(h.cache.getStats().memoryEntries).toBe(0);
+    expect(await folderFiles(h.adapter)).toEqual([META_PATH]);
+    expect(h.adapter.peekFile(META_PATH)).toBe(stampOf(h.identity.current));
+  });
+
+  it('an identity change between two loads: old memory entries are not served and are re-downloaded', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s], persistence: true });
+    const before = await h.cache.loadManifest(ID_FULL);
+
+    h.identity.current = { vaultPrefix: PREFIX, vaultId: 'vid-2' };
+    h.cache.invalidateIndex();
+    const after = await h.cache.loadManifestWithSource(ID_FULL);
+
+    expect(after.source).toBe('dropbox');
+    expect(after.manifest).not.toBe(before);
+    expect(h.dropbox.snapshotDownloads()).toBe(2);
+  });
+
+  it('a failing ensureIdentity disables the disk tier for the session', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s], persistence: true, stamp: false });
+    h.adapter.seedFile(filePath(ID_FULL), JSON.stringify(s.manifest));
+    h.adapter.injectFault('remove', { code: 'EACCES', path: filePath(ID_FULL) });
+    const ensureIdentity = vi.spyOn(h.store, 'ensureIdentity');
+
+    expect(await sourceOf(h.cache, ID_FULL)).toBe('dropbox');
+    h.cache.invalidateIndex();
+    expect(await sourceOf(h.cache, ID_FULL)).toBe('memory');
+    await h.cache.whenIdle();
+
+    expect(logged(h.logger, 'manifest_cache_disabled')).toEqual([{ code: 'MANIFEST_CACHE_CLEAR_INCOMPLETE' }]);
+    expect(ensureIdentity).toHaveBeenCalledTimes(1);
+    expect(h.readSpy).not.toHaveBeenCalled();
+    expect(h.store.write).not.toHaveBeenCalled();
+    expect(await h.cache.getDiskStats()).toBeNull();
+  });
+
+  it('a raw adapter error from ensureIdentity is logged by code only', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)], persistence: true, stamp: false });
+    h.adapter.injectFault('write', { code: 'EPERM', path: META_PATH });
+
+    await h.cache.loadManifest(ID_FULL);
+
+    expect(logged(h.logger, 'manifest_cache_disabled')).toEqual([{ code: 'EPERM' }]);
+    expect(JSON.stringify(h.logger.calls)).not.toContain('/fake/vault');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Reconciliation with a fresh index (SDD Complex Logic)
+// ---------------------------------------------------------------------------
+
+describe('ManifestCache reconciliation', () => {
+  it('drops memory entries missing from the fresh index before the index promise resolves', async () => {
+    const snaps = [snap(ID_FULL), snap(ID_INC, { parent: ID_FULL })];
+    const h = setup({ snaps });
+    await h.cache.loadManifest(ID_FULL);
+    await h.cache.loadManifest(ID_INC);
+
+    snaps.splice(1, 1);
+    h.cache.invalidateIndex();
+    const entriesAtResolve = await h.cache.ensureIndexLoaded().then(() => h.cache.getStats().memoryEntries);
+
+    expect(entriesAtResolve).toBe(1);
+  });
+
+  it('removes disk copies missing from the index in the background and logs a count only', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s], persistence: true });
+    h.adapter.seedFile(filePath(ID_FULL), JSON.stringify(s.manifest));
+    h.adapter.seedFile(filePath(ID_OTHER), JSON.stringify(snap(ID_OTHER).manifest));
+    h.adapter.seedFile(filePath(ID_INC), JSON.stringify(snap(ID_INC).manifest));
+
+    await h.cache.ensureIndexLoaded();
+    await h.cache.whenIdle();
+
+    expect(await folderFiles(h.adapter)).toEqual([filePath(ID_FULL), META_PATH]);
+    expect(logged(h.logger, 'manifest_cache_evicted')).toEqual([{ count: 2, reason: 'not_in_index' }]);
+  });
+
+  it('an empty index skips disk eviction', async () => {
+    const h = setup({ snaps: [], persistence: true });
+    h.adapter.seedFile(filePath(ID_FULL), JSON.stringify(snap(ID_FULL).manifest));
+    const listIds = vi.spyOn(h.store, 'listIds');
+
+    await h.cache.ensureIndexLoaded();
+    await h.cache.whenIdle();
+
+    expect(listIds).not.toHaveBeenCalled();
+    expect(h.adapter.peekFile(filePath(ID_FULL))).toBeDefined();
+    expect(logged(h.logger, 'manifest_cache_evicted')).toEqual([]);
+  });
+
+  it('a reconcile overtaken by a newer generation stops before removing anything', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)], persistence: true });
+    h.adapter.seedFile(filePath(ID_OTHER), JSON.stringify(snap(ID_OTHER).manifest));
+    const listHold = h.adapter.hold('list');
+
+    await h.cache.ensureIndexLoaded();
+    await listHold.reached;
+    h.cache.invalidateIndex();
+    listHold.release();
+    await h.cache.whenIdle();
+
+    expect(h.store.remove).not.toHaveBeenCalled();
+    expect(h.adapter.peekFile(filePath(ID_OTHER))).toBeDefined();
+    expect(logged(h.logger, 'manifest_cache_evicted')).toEqual([]);
+  });
+
+  it('a failing listIds is logged as manifest_cache_reconcile_failed with no unhandled rejection', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const h = setup({ snaps: [snap(ID_FULL)], persistence: true });
+      h.adapter.injectFault('list', { code: 'EIO' });
+
+      await h.cache.ensureIndexLoaded();
+      await h.cache.whenIdle();
+      await new Promise<void>((r) => setImmediate(r));
+
+      expect(logged(h.logger, 'manifest_cache_reconcile_failed')).toEqual([{ code: 'EIO' }]);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('a rejecting remove is logged as manifest_cache_reconcile_failed with no unhandled rejection', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const h = setup({ snaps: [snap(ID_FULL)], persistence: true });
+      h.adapter.seedFile(filePath(ID_OTHER), JSON.stringify(snap(ID_OTHER).manifest));
+      const boom = Object.assign(new Error(`EPERM ${SECRET}`), { code: 'EPERM' });
+      vi.mocked(h.store.remove).mockRejectedValueOnce(boom);
+
+      await h.cache.ensureIndexLoaded();
+      await h.cache.whenIdle();
+      await new Promise<void>((r) => setImmediate(r));
+
+      expect(logged(h.logger, 'manifest_cache_reconcile_failed')).toEqual([{ code: 'EPERM' }]);
+      expect(JSON.stringify(h.logger.calls)).not.toContain('SECRET');
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Local commit (ADR-4): applyCommittedSnapshot
+// ---------------------------------------------------------------------------
+
+describe('ManifestCache.applyCommittedSnapshot', () => {
+  const committed = snap(ID_INC, { parent: ID_FULL });
+
+  it('appends to a loaded index without a download and seeds memory and disk', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)], persistence: true });
+    await h.cache.ensureIndexLoaded();
+
+    h.cache.applyCommittedSnapshot(committed.entry, committed.manifest);
+    await h.cache.whenIdle();
+
+    expect((await h.cache.listSnapshotsNewestFirst()).map((e) => e.id)).toEqual([ID_INC, ID_FULL]);
+    expect(await sourceOf(h.cache, ID_INC)).toBe('memory');
+    expect(h.adapter.peekFile(filePath(ID_INC))).toBe(JSON.stringify(committed.manifest));
+    expect(h.dropbox.indexDownloads()).toBe(1);
+    expect(h.dropbox.snapshotDownloads()).toBe(0);
+    expect(logged(h.logger, 'manifest_cache_committed')).toEqual([{ id: ID_INC }]);
+  });
+
+  it('does not bump the generation: a load in flight across the commit is still remembered', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)] });
+    await h.cache.ensureIndexLoaded();
+    const gate = h.dropbox.hold(ID_FULL);
+    const running = h.cache.loadManifest(ID_FULL);
+    await gate.reached;
+
+    h.cache.applyCommittedSnapshot(committed.entry, committed.manifest);
+    gate.release();
+    await running;
+
+    expect(await sourceOf(h.cache, ID_FULL)).toBe('memory');
+  });
+
+  it('does not append an id the index already lists', async () => {
+    const h = setup({ snaps: [snap(ID_FULL), committed] });
+    await h.cache.ensureIndexLoaded();
+
+    h.cache.applyCommittedSnapshot(committed.entry, committed.manifest);
+
+    expect((await h.cache.listSnapshotsNewestFirst()).map((e) => e.id)).toEqual([ID_INC, ID_FULL]);
+  });
+
+  it('with no index loaded, leaves the index alone and downloads nothing', async () => {
+    const h = setup({ snaps: [snap(ID_FULL), committed] }); // the backup already wrote it to Dropbox
+
+    h.cache.applyCommittedSnapshot(committed.entry, committed.manifest);
+
+    expect(h.dropbox.downloadJson).not.toHaveBeenCalled();
+    expect(await sourceOf(h.cache, ID_INC)).toBe('memory');
+    expect(h.dropbox.indexDownloads()).toBe(1);
+  });
+
+  it('with an index download in flight, invalidates instead; the snapshot survives the next load', async () => {
+    const snaps = [snap(ID_FULL)];
+    const h = setup({ snaps, persistence: true });
+    const gate = h.dropbox.holdIndex();
+    const stale = h.cache.ensureIndexLoaded(); // its index predates the commit
+    await gate.reached;
+
+    snaps.push(committed); // the backup appended to the Dropbox index
+    h.cache.applyCommittedSnapshot(committed.entry, committed.manifest);
+    gate.release();
+    await stale;
+    const listed = (await h.cache.listSnapshotsNewestFirst()).map((e) => e.id);
+    await h.cache.whenIdle();
+
+    expect(listed).toEqual([ID_INC, ID_FULL]);
+    expect(h.dropbox.indexDownloads()).toBe(2);
+    expect(logged(h.logger, 'manifest_cache_invalidated')).toEqual([{}]);
+    expect(h.adapter.peekFile(filePath(ID_INC))).toBe(JSON.stringify(committed.manifest));
+    expect(await sourceOf(h.cache, ID_INC)).toBe('memory');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Hash memo: memory hits do not rebuild the file-hash Set
+// ---------------------------------------------------------------------------
+
+describe('ManifestCache hash memo', () => {
+  it('repeated memory hits on the same full do not rebuild its hash Set', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)] });
+    await h.cache.loadManifest(ID_FULL);
+    let hashSets = 0;
+    const RealSet = Set;
+    class CountingSet<T> extends Set<T> {
+      constructor(items?: Iterable<T> | null) {
+        const list = items ? [...items] : [];
+        super(list);
+        if (list.some((v) => typeof v === 'string' && v.startsWith('h-'))) hashSets += 1;
+      }
+    }
+    vi.stubGlobal('Set', CountingSet);
+    const sources: ManifestSource[] = [];
+    for (let i = 0; i < 5; i++) sources.push(await sourceOf(h.cache, ID_FULL));
+    vi.stubGlobal('Set', RealSet);
+
+    expect(sources).toEqual(['memory', 'memory', 'memory', 'memory', 'memory']);
+    expect(hashSets).toBe(0);
   });
 });
 
@@ -845,15 +1220,47 @@ describe('ManifestCache diagnostic logs (#141)', () => {
   });
 });
 
-describe('ManifestCache.getStats (#143)', () => {
-  it('counts memory hits and misses and reports the cache size against the budget', async () => {
-    const h = setup({ snaps: [snap(ID_FULL)] });
+describe('ManifestCache.getStats / getDiskStats (#143, PRD F7.2)', () => {
+  it('reports memory entries, weight and budget plus per-tier session counters', async () => {
+    const full = snap(ID_FULL);
+    const inc = snap(ID_INC, { parent: ID_FULL });
+    const other = snap(ID_OTHER, { parent: ID_INC });
+    const h = setup({ snaps: [full, inc, other], persistence: true });
+    h.adapter.seedFile(filePath(ID_INC), JSON.stringify(inc.manifest));
+    h.adapter.seedFile(filePath(ID_OTHER), '{"broken":');
 
-    await h.cache.loadManifest(ID_FULL);
-    await h.cache.loadManifest(ID_FULL);
-    await h.cache.loadManifest(ID_FULL);
+    await h.cache.loadManifest(ID_FULL); // dropbox
+    await h.cache.loadManifest(ID_FULL); // memory
+    await h.cache.loadManifest(ID_INC); // disk
+    await h.cache.loadManifest(ID_OTHER); // rejected, then dropbox
+    await h.cache.whenIdle();
 
-    expect(h.cache.getStats()).toEqual({ cached: 1, max: DEFAULT_BUDGET, hits: 2, misses: 1 });
+    expect(h.cache.getStats()).toEqual({
+      memoryEntries: 3,
+      memoryWeight: 12,
+      memoryBudget: DEFAULT_BUDGET,
+      fromMemory: 1,
+      fromDisk: 1,
+      fromDropbox: 2,
+      rejected: 1,
+    });
+  });
+
+  it('getDiskStats returns count and bytes of the manifest files', async () => {
+    const s = snap(ID_FULL);
+    const h = setup({ snaps: [s], persistence: true });
+    await h.cache.loadManifest(ID_FULL);
+    await h.cache.whenIdle();
+
+    expect(await h.cache.getDiskStats()).toEqual({
+      count: 1,
+      bytes: new TextEncoder().encode(JSON.stringify(s.manifest)).byteLength,
+    });
+  });
+
+  it('getDiskStats is null without persistence', async () => {
+    const h = setup({ snaps: [] });
+    expect(await h.cache.getDiskStats()).toBeNull();
   });
 });
 
