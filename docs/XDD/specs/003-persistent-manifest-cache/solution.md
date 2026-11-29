@@ -203,7 +203,7 @@ CON-4 **Obsidian Sync.** Extra files in the plugin folder are not synced; only `
   - The `CHAIN_BROKEN` conversion for a missing parent manifest. Index reconciliation removes pruned ids from disk and from memory, so a pruned parent is not served locally.
   - RowSelection-based in-place selection (#137) and arrow-key focus behaviour (#138).
 - **Can Modify**: `ManifestCache` internals and API, `FileVersionsView` loading and rendering, the show-history wiring in `main.ts`, `DiagnosticsModal`, `Advanced.ts`, `SettingsContext`, strings, docs.
-- **Must Not Touch**: the backup write path (`BackupService`, `ManifestBuilder`), Dropbox layout, `snapshot_index.json` format, `data.json` schema, `PluginStore` files. Out of scope: #163, #164.
+- **Must Not Touch**: the backup write path (`ManifestBuilder`; `BackupService` only gains one additive return field, `committed`), Dropbox layout, `snapshot_index.json` format, `data.json` schema, `PluginStore` files. Out of scope: #163, #164.
 
 ### External Interfaces
 
@@ -385,6 +385,9 @@ No HTTP endpoints. TypeScript interfaces:
 // src/infra/ManifestDiskStore.ts (NEW)
 export interface CacheIdentity { vaultPrefix: string; vaultId: string | null; }
 
+// Every method validates `id` against SNAPSHOT_ID_RE (exported from src/util/paths.ts, the same regex
+// snapshotPath() uses). A non-matching id is treated as absent: no path is ever built from it (ADR-8).
+
 export interface ManifestDiskStoreDeps {
   adapter: Pick<DataAdapter, 'read' | 'write' | 'remove' | 'list' | 'stat' | 'mkdir' | 'rmdir' | 'exists'>;
   dir: string;                 // `${pluginDir}/manifest-cache`
@@ -395,16 +398,20 @@ export class ManifestDiskStore {
   /** Compare meta.json with `identity`; on mismatch or missing/corrupt meta: clear folder, write new meta. Idempotent per identity.
    *  Throws if the folder cannot be fully cleared or the stamp cannot be written (the cache then disables its disk tier). */
   ensureIdentity(identity: CacheIdentity): Promise<'kept' | 'reset'>;
-  /** Raw text of <id>.json, or null when absent or unreadable. */
+  /** Raw text of <id>.json, or null when absent, unreadable, not a regular file, larger than 32 MB,
+   *  or not read within 3 s. */
   read(id: string): Promise<string | null>;
-  /** Write compact JSON. Serialized through the store's own queue. The write captures the store epoch when enqueued and is
-   *  dropped if clear() ran in between. Failures are logged by code, never thrown. */
+  /** Write compact JSON. write, remove and clear share one serialized queue, so a write queued before
+   *  clear() runs before it and is deleted by it. Creates the folder if missing. Failures are logged by code,
+   *  never thrown. (Skipping writes of loads that started before a clear is the cache's job: ADR-10.) */
   write(id: string, json: string): Promise<void>;
+  /** Queued like write. A missing file is not an error. */
   remove(id: string): Promise<void>;
   /** Snapshot ids present on disk. */
   listIds(): Promise<string[]>;
-  /** Delete the whole folder. Runs through the write queue and bumps the epoch. Returns how many files could not be removed. */
-  clear(): Promise<{ failed: number }>;
+  /** Queued. Delete every file in the folder (manifests first, meta.json last), keep the folder and write a fresh
+   *  meta.json for `identity`. Returns how many files could not be removed. */
+  clear(identity: CacheIdentity): Promise<{ failed: number }>;
   /** Count and total bytes of manifest files (stat per file; diagnostics only). */
   stats(): Promise<{ count: number; bytes: number }>;
 }
@@ -416,19 +423,27 @@ export interface ManifestCacheDeps {
   dropbox: DropboxReader;
   vaultPrefix: string;
   logger: Logger;
-  disk?: ManifestDiskStore;                          // NEW; absent in tests that need memory-only behaviour
-  getIdentity?: () => Promise<CacheIdentity>;        // NEW; vault_prefix + current vault_id
-  memoryBudgetWeight?: number;                       // NEW; default 50_000 weight units (1 + file count per manifest)
+  persistence?: {                                   // NEW; absent → memory-only (existing tests, harness without disk)
+    store: ManifestDiskStore;
+    getIdentity: () => Promise<CacheIdentity>;       // vault_prefix + current vault_id
+  };
+  memoryBudgetWeight?: number;                       // NEW; default 150_000 weight units (1 + file count per manifest)
 }
 
 export type ManifestSource = 'memory' | 'disk' | 'dropbox';
 
 export class ManifestCache implements ManifestLoader {
   loadManifest(id: string): Promise<SnapshotManifest>;                    // unchanged signature, now tiered + shared
-  loadManifestWithSource(id: string): Promise<{ manifest: SnapshotManifest; source: ManifestSource }>; // NEW
+  /** NEW. `entry` pins the index entry the caller already holds (HistoryLoader); otherwise it comes from the current index. */
+  loadManifestWithSource(id: string, entry?: SnapshotIndexEntry): Promise<{ manifest: SnapshotManifest; source: ManifestSource }>;
+  /** NEW. After a local commit: append `entry` to the cached index (if loaded) and seed memory + disk with `manifest`.
+   *  Replaces the post-backup index drop (ADR-4). */
+  applyCommittedSnapshot(entry: SnapshotIndexEntry, manifest: SnapshotManifest): void;
+  /** NEW, tests/diagnostics: resolves when background reconciliation and queued disk work are done. */
+  whenIdle(): Promise<void>;
   listSnapshotsNewestFirst(): Promise<SnapshotIndexEntry[]>;              // unchanged
-  invalidateIndex(): void;                // NEW: drop index only (replaces invalidate() at all call sites)
-  clearAll(): Promise<{ failed: number }>; // NEW: drop index + memory + disk
+  invalidateIndex(): void;                // NEW: drop index only, bump generation (retention, repair, vault id change)
+  clearAll(): Promise<{ failed: number }>; // NEW: bump generation, drop index + memory + in-flight refs + disk
   getStats(): ManifestCacheStats;          // CHANGED shape
   getDiskStats(): Promise<{ count: number; bytes: number } | null>;       // NEW (null without disk)
   // REMOVED: loadManifestsForHistory (replaced by HistoryLoader), invalidate (split into the two above)
@@ -468,9 +483,21 @@ export interface HistoryLoadResult {
   total: number;                 // snapshots in the index
   failed: number;                // manifests that could not be loaded
   aborted: boolean;
+  snapshots: SnapshotIndexEntry[]; // the index entries the load used (show history needs them for tier labels)
+}
+/** Narrow source so tests can drive the loader with a deferred fake (repo convention: subset interfaces). */
+export interface HistorySource {
+  listSnapshotsNewestFirst(): Promise<SnapshotIndexEntry[]>;
+  loadManifestWithSource(id: string, entry?: SnapshotIndexEntry): Promise<{ manifest: SnapshotManifest; source: ManifestSource }>;
 }
 export class HistoryLoader {
-  constructor(deps: { manifestCache: ManifestCache; logger: Logger; window?: number /* default 8 */ });
+  constructor(deps: {
+    source: HistorySource; logger: Logger;
+    window?: number;            // max loads in flight, default 8
+    reorderBuffer?: number;     // max completed-but-undelivered, default 24
+    itemTimeoutMs?: number;     // per-manifest deadline → counted as failed, default 30_000
+    now?: () => number; yieldToHost?: () => Promise<void>;   // injectable for tests
+  });
   /** Throws only if the index cannot be loaded. Per-manifest failures are counted in `failed`. */
   load(path: string, handlers: HistoryLoadHandlers, signal?: AbortSignal): Promise<HistoryLoadResult>;
 }
@@ -478,7 +505,8 @@ export class HistoryLoader {
 
 ```typescript
 // src/ui/settings/context.ts (MODIFIED)
-manifestCache?: { clear(): Promise<{ failed: number }> };  // NEW, optional so existing test contexts stay valid; delegates to ManifestCache.clearAll()
+manifestCache: { clear(): Promise<void> };  // NEW, required like device/dropbox/oauth. main.ts wires it to ManifestCache.clearAll()
+                                              // and shows the success or partial notice (Advanced only confirms and calls).
 ```
 
 ```typescript
@@ -529,7 +557,19 @@ ENTITY: DiskIdentity (meta.json)
 
 Dropbox:
   - integration: "Unchanged DropboxClient.downloadJson for misses"
-  - note: "Advanced calls ctx.manifestCache.clear(), which main.ts wires to ManifestCache.clearAll()"
+  - note: "Advanced calls ctx.manifestCache.clear(); main.ts wires it to ManifestCache.clearAll() + notice"
+
+- from: main.ts after a successful backup run
+  to: ManifestCache
+  data_flow: "applyCommittedSnapshot(result.committed.entry, result.committed.manifest) when a snapshot was committed; nothing on no-change runs; invalidateIndex() if the commit self-healed the index"
+
+- from: Dropbox disconnect (main.ts settings context)
+  to: ManifestCache
+  data_flow: "clearAll() after tokens are cleared (ADR-9)"
+
+- from: VaultIdentity (onVaultIdChanged hook, both adoption paths)
+  to: ManifestCache
+  data_flow: "invalidateIndex(); the next index load re-runs ensureIdentity"
   - critical_data: [snapshot_index.json, snapshots/<id>.json]
 ```
 
@@ -541,41 +581,52 @@ Dropbox:
 
 ```typescript
 // Guidance, not final code.
-async loadManifestWithSource(id: string) {
-  const mem = this.memory.get(id);                       // LRU touch
-  if (mem) { this.fromMemory++; return { manifest: mem.manifest, source: 'memory' }; }
+async loadManifestWithSource(id: string, pinned?: SnapshotIndexEntry) {
+  const entry = pinned ?? (await this.ensureIndexLoaded()).byId.get(id) ?? null;   // Map, O(1)
+  const mem = this.memory.get(id);
+  if (mem && entry && matchesEntry(mem.manifest, entry, this.prefix)) {           // memory hits are validated too
+    this.fromMemory++; return { manifest: mem.manifest, source: 'memory' };
+  }
   const pending = this.inFlight.get(id);
   if (pending) return pending;                           // share with history load / chain walk
-  const p = this.loadFromDiskOrDropbox(id).finally(() => this.inFlight.delete(id));
+  const gen = this.generation;                           // captured at start (ADR-10)
+  const p = this.loadFromDiskOrDropbox(id, entry, gen);
   this.inFlight.set(id, p);
+  void p.finally(() => { if (this.inFlight.get(id) === p) this.inFlight.delete(id); }); // by promise identity
   return p;
 }
 
-private async loadFromDiskOrDropbox(id: string) {
-  const index = await this.ensureIndexLoaded();          // also runs ensureIdentity + reconcile once per index load
-  const entry = index.snapshots.find((s) => s.id === id) ?? null;
-  const text = this.disk ? await this.disk.read(id) : null;
-  if (text !== null) {
-    const local = tryParse(text);                        // parseSnapshotManifest; never log its message
-    if (local && entry && matchesEntry(local, entry, this.deps.vaultPrefix)) {
-      this.remember(id, local); this.fromDisk++;
-      return { manifest: local, source: 'disk' };
+private async loadFromDiskOrDropbox(id: string, entry: SnapshotIndexEntry | null, gen: number) {
+  const store = this.persistence?.store;
+  if (store && entry) {                                  // never touch disk for an id the index does not list
+    const text = await store.read(id);                   // store rejects ids not matching SNAPSHOT_ID_RE
+    if (text !== null) {
+      const local = tryParse(text);                      // parseSnapshotManifest; never log its message
+      if (local && matchesEntry(local, entry, this.prefix)) {
+        if (gen === this.generation) this.remember(id, local);
+        this.fromDisk++; return { manifest: local, source: 'disk' };
+      }
+      this.rejected++;
+      this.log.debug('manifest_cache_rejected', { id, reason: local ? 'mismatch' : 'corrupt' });
+      void store.remove(id);                             // queued; runs before the re-write below
     }
-    this.rejected++;
-    this.deps.logger.debug('manifest_cache_rejected', { id, reason: local ? 'mismatch' : 'corrupt' });
-    void this.disk!.remove(id);
   }
   const downloaded = await this.download(id);            // existing path, existing error mapping
-  this.remember(id, downloaded); this.fromDropbox++;
-  if (this.disk && entry && matchesEntry(downloaded, entry, this.deps.vaultPrefix)) {
-    void this.disk.write(id, JSON.stringify(downloaded)); // fire-and-forget; store logs failures
-  }                                                       // mismatch (#164): use, but do not persist
+  this.fromDropbox++;
+  if (gen === this.generation) {                         // a clear / invalidate / identity reset happened meanwhile → do not cache
+    this.remember(id, downloaded);
+    if (store && entry && matchesEntry(downloaded, entry, this.prefix)) {
+      void store.write(id, JSON.stringify(downloaded));  // mismatch (#164): use, do not persist
+    }
+  }
   return { manifest: downloaded, source: 'dropbox' };
 }
 
 function matchesEntry(m: SnapshotManifest, e: SnapshotIndexEntry, prefix: string): boolean {
-  return m.id === e.id && m.type === e.type && m.parent_id === e.parent_id
-      && m.created_at === e.created_at && m.vault_prefix === prefix;
+  if (m.id !== e.id || m.type !== e.type || m.parent_id !== e.parent_id || m.created_at !== e.created_at
+      || m.device_id !== e.device_id || m.vault_prefix !== prefix) return false;
+  const hashes = new Set(Object.values(m.files).map((f) => f.hash));   // index blob_hashes = uniqueHashes(manifest)
+  return hashes.size === e.blob_hashes.length && e.blob_hashes.every((h) => hashes.has(h));
 }
 ```
 
@@ -588,18 +639,27 @@ Edge cases:
 **Why this example**: the token bucket is not FIFO, so results must be re-ordered before the walker sees them. One slow manifest holds back delivery and new starts; loads already inside the window keep running.
 
 ```typescript
-// Guidance. ids are newest → oldest (listSnapshotsNewestFirst).
-const results = new Array<Promise<Outcome>>(ids.length);
-let next = 0;
-const start = (i: number) => { results[i] = cache.loadManifestWithSource(ids[i]).then(ok, fail); };
-for (; next < Math.min(window, ids.length); next++) start(next);
-for (let i = 0; i < ids.length; i++) {
-  if (signal?.aborted) return { ...partial, aborted: true };  // no new starts; in-flight ones still cache
-  const outcome = await results[i];                           // deliver strictly in order
-  if (next < ids.length) start(next++);                       // keep the window full
-  if (outcome.ok) emitVersions(walker.add(outcome.manifest)); else failed++;
-  handlers.onProgress?.(i + 1, ids.length);
+// Guidance. entries are newest → oldest (listSnapshotsNewestFirst), pinned for the whole load.
+// in-flight = started - settled ≤ window; settled-but-undelivered ≤ reorderBuffer.
+const results = new Array<Promise<Outcome>>(entries.length);
+let next = 0, settled = 0;
+const start = (i: number) => {
+  results[i] = withTimeout(source.loadManifestWithSource(entries[i].id, entries[i]), itemTimeoutMs)
+    .then(ok, fail).finally(() => { settled++; pump(); });
+};
+const pump = () => {
+  while (!signal?.aborted && next < entries.length
+         && next - settled < window && next - delivered < window + reorderBuffer) start(next++);
+};
+pump();
+for (delivered = 0; delivered < entries.length; delivered++) {
+  const outcome = await raceAbort(results[delivered], signal);   // resolves immediately on abort
+  if (signal?.aborted) return { ...partial, aborted: true };     // re-checked after every await: no events after abort
+  if (outcome.ok) batch.push(...walker.add(outcome.manifest)); else failed++;
+  pump();
+  if (now() - sliceStart > 12) { flush(batch); onProgress(delivered + 1, total); await yieldToHost(); sliceStart = now(); }
 }
+flush(batch); onProgress(total, total);
 ```
 
 **Traced walkthrough** (window 3, ids `[A, B, C, D, E]` newest first; completion order `C, A, B, E, D`):
@@ -613,7 +673,7 @@ for (let i = 0; i < ids.length; i++) {
 | E done | D | E | — | E waits for D |
 | D done | — | — | D, E | progress 5/5 |
 
-The walker always sees A, B, C, D, E in that order, which equals what `listVersionsForPath` sees today.
+The walker always sees A, B, C, D, E in that order, which equals what `listVersionsForPath` sees today. (With `reorderBuffer`, a slow head does not stop new starts until `window + reorderBuffer` items are outstanding; the table shows the window-only case.)
 
 #### Example: VersionWalker equals listVersionsForPath
 
@@ -711,9 +771,16 @@ sequenceDiagram
 1. Settings → Advanced → the button calls `ctx.confirm({title, body, okLabel, cancelLabel})`. Cancel is the default action.
 2. On confirm, `manifestCache.clearAll()`:
    - drops the index, memory and the in-flight references (running promises still settle for their callers);
-   - calls `disk.clear()`, which runs through the store's write queue and bumps the store epoch, so writes queued before the clear are dropped;
-   - lets loads that resolve after the clear put their (valid) manifests into memory again.
-3. A notice shows `S.MANIFEST_CACHE_CLEARED`, or `S.MANIFEST_CACHE_CLEAR_PARTIAL(failed)`.
+   - bumps the cache generation, so loads that started before the clear neither remember nor persist their result;
+   - calls `store.clear(identity)`, which runs through the store queue after any queued writes, deletes the files (meta.json last) and writes a fresh stamp, so the folder is immediately usable again.
+3. main.ts shows `S.MANIFEST_CACHE_CLEARED`, or `S.MANIFEST_CACHE_CLEAR_PARTIAL(failed)` naming the folder for manual deletion.
+
+#### Secondary Flow: Backup commits on this device
+1. `runFull`/`runIncremental` return `{ filesWritten, committed?: { entry, manifest, indexRebuilt } }`.
+2. If `committed` is set and the index was not rebuilt, main.ts calls `applyCommittedSnapshot(entry, manifest)`: the cached index (if loaded) gains the entry, memory and disk gain the manifest. No index download follows.
+3. If the commit self-healed the index (`indexRebuilt`), main.ts calls `invalidateIndex()`.
+4. A no-change run (`committed` absent) touches nothing.
+
 
 ### Error Handling
 
@@ -724,23 +791,30 @@ sequenceDiagram
 - **Disk read fails** (I/O error): treated as a miss.
 - **Identity mismatch:** `ensureIdentity` clears the folder and writes a new stamp. If clearing or stamping fails it throws; the cache then runs memory-only for the session (`disk` disabled) and logs `manifest_cache_disabled {code}`.
 - **Reconciliation fails** (`listIds` or `remove` rejects): caught, logged as `manifest_cache_reconcile_failed {code}`, never affects the load and never becomes an unhandled rejection.
+- **A manifest hangs** (retry pause, stuck adapter): after `itemTimeoutMs` (30 s) it counts as failed and the load continues; a disk read slower than 3 s is a miss.
+- **Invalid snapshot id** (from a manipulated `parent_id` or index entry): the store treats it as absent; the Dropbox path keeps throwing as today via `snapshotPath()`.
+- **Dropbox disconnect:** `clearAll()` runs after the tokens are cleared; a failure is logged by code and shown like a partial clear.
 - **Clear fails partially:** a notice with the failed count. The remaining files are re-checked on next use (identity stamp + index check), so they cannot be served wrongly.
 - **Abort** (note switch, view closed): no new loads start. Running ones finish and are cached; no events are emitted after abort.
 
 ### Complex Logic (if applicable)
 
 ```
-ALGORITHM: Reconcile disk with index (once per index load, background)
-INPUT: index (fresh), disk store
-1. ids_on_disk = disk.listIds()
-2. live = set(index.snapshots.map(id))
-3. FOR id IN ids_on_disk WHERE id NOT IN live: disk.remove(id)   # pruned here or on another device
-4. FOR id IN memory WHERE id NOT IN live: drop from memory          # a pruned parent must not be served from memory
-5. log debug manifest_cache_evicted {count, reason: 'not_in_index'}   # count only, never the id list
+ALGORITHM: Reconcile with a freshly loaded index
+INPUT: index (fresh), generation g at load start
+SYNC, before the index promise resolves:
+1. byId = Map(index.snapshots by id); live = set(byId.keys())
+2. FOR id IN memory WHERE id NOT IN live: drop from memory          # a pruned parent must not be served from memory
+BACKGROUND (tracked, awaited by whenIdle()):
+3. IF live is empty: skip disk eviction                            # truncated / rebuilding index must not wipe the cache
+4. ids_on_disk = store.listIds()
+5. IF generation != g: stop                                         # a newer index or a clear superseded this run
+6. FOR id IN ids_on_disk WHERE id NOT IN live: store.remove(id)    # queued; pruned here or on another device
+7. log debug manifest_cache_evicted {count, reason: 'not_in_index'}  # count only, never the id list
 Note: an index rebuilt by Repair may briefly miss entries; an evicted file is merely re-downloaded later.
 
 ALGORITHM: Memory budget (weighted LRU)
-remember(id, m): weight = 1 + keys(m.files).length
+remember(id, m): weight = 1 + keys(m.files).length               # default budget 150_000 (~3× the measured vault)
   insert/promote id; total += weight
   WHILE total > budget AND size > 1: evict least-recently-used (its disk copy remains)
 ```
@@ -749,7 +823,7 @@ remember(id, m): weight = 1 + keys(m.files).length
 
 ### Single Application Deployment
 - **Environment:** Obsidian desktop (Electron). No server.
-- **Configuration:** no new setting. Memory budget and window size are constants (`50_000` weight units, `8`).
+- **Configuration:** no new setting. Constants: memory budget `150_000` weight units, window `8`, reorder buffer `24`, item timeout `30 s`, disk read timeout `3 s`, read size cap `32 MB`.
 - **Dependencies:** none new.
 - **Performance:**
   - The first load after the update downloads as today, while saving locally.
@@ -827,13 +901,16 @@ stateDiagram-v2
 - **Security:** no new network surface, no credentials. The local data matches what Dropbox already holds unencrypted (spec 001 ADR-15). The "Local data" section in PRIVACY.md documents it.
 - **Error handling:** cache failures degrade to Dropbox; history failures degrade to partial lists. Only an index failure surfaces as an error.
 - **Performance:**
-  - JSON parsing and validation happen per manifest between awaits. Budget: no single synchronous step above ~50 ms on the baseline vault. `history_loaded` logs `parse_ms_max`; if the live check exceeds the budget, yield with `setTimeout(0)` between deliveries.
+  - JSON parsing and validation happen per manifest between awaits. The loader yields to the host (macrotask) whenever a slice exceeds ~12 ms, unconditionally, and emits `onVersions` per slice. Budget: no single synchronous step above ~50 ms on the baseline vault; `history_loaded` logs `parse_ms_max` and `longest_task_ms`.
   - Disk writes are fire-and-forget through the store's own serialized queue.
   - Reconciliation runs in the background.
 - **i18n:** all strings in `S`, sentence case, "…" for progress.
 - **Logging:**
   - Debug-level events, metadata only:
-    - `history_loaded {snapshot_count, versions, from_memory, from_disk, from_dropbox, failed, first_version_ms, parse_ms_max, ms}` (replaces `history_manifests_loaded`);
+    - `history_loaded {snapshot_count, versions, from_memory, from_disk, from_dropbox, failed, first_version_ms, parse_ms_max, longest_task_ms, ms}` (replaces `history_manifests_loaded`; failures by count only);
+    - `manifest_loaded {id, source: 'memory'|'disk'|'dropbox', …}` (kept; `cache: 'hit'|'miss'` becomes `source`);
+    - `manifest_cache_invalidated {}` (kept, now for `invalidateIndex()`);
+    - `manifest_cache_committed {id}` (applyCommittedSnapshot);
     - `manifest_cache_rejected {id, reason}`;
     - `manifest_cache_evicted {count, reason}`;
     - `manifest_cache_write_failed {id, code}`;
@@ -841,7 +918,9 @@ stateDiagram-v2
     - `manifest_cache_cleared {failed}`;
     - `manifest_cache_disabled {code}`;
     - `manifest_cache_reconcile_failed {code}`.
-  - Errors are logged by code only: `code = err.code ?? err.name ?? 'unknown'`. The Error object, its message and any `path` field are never passed to the logger (adapter errors carry the absolute plugin-folder path).
+  - Errors are logged by code only through one helper, `errCode(err: unknown): string` (`err.code ?? err.name ?? 'unknown'`). The Error object, its message and any `path` field are never passed to the logger (adapter errors carry the absolute plugin-folder path).
+  - The existing `show_history_command {path}` info log loses its `path` field when the flow moves to `fileHistoryOpener.ts`.
+  - `docs/troubleshooting.md` (log prefixes, l.158-165) is updated with the renamed and new events.
 
 ## Architecture Decisions
 
@@ -864,7 +943,8 @@ stateDiagram-v2
 
 - [x] ADR-3 **Direct write, strict check on read:**
   - Write with `adapter.write`.
-  - On read, parse, validate the schema, and match `id`, `type`, `parent_id`, `created_at` and `vault_prefix` against the index entry. On failure, delete and re-download.
+  - On read, parse, validate the schema, and match `id`, `type`, `parent_id`, `created_at`, `device_id`, `vault_prefix` and the file-hash set (= index `blob_hashes`) against the index entry. Memory hits are checked the same way. On failure, delete and re-download.
+  - Review addition (2026-11-29): the hash-set check closes most of the local-tampering gap (a swapped hash would restore a different blob); `deleted`/`renames` stay unauthenticated, which is stated as a limit in PRIVACY.md.
   - A downloaded manifest that does not match its entry (#164) is used but not persisted.
   - Rationale:
     - The read check is needed anyway for #164 and vault safety.
@@ -873,7 +953,7 @@ stateDiagram-v2
   - User confirmed: 2026-11-29
 
 - [x] ADR-4 **Invalidation drops only the index; reconcile on index load:**
-  - The calls after backup, retention and repair use `invalidateIndex()`.
+  - Retention, repair and vault id changes use `invalidateIndex()`. A local backup no longer drops anything: it calls `applyCommittedSnapshot(entry, manifest)` (review decision 2026-11-29, user-confirmed), which saves the ~3 MB index download after every 15-minute backup and seeds the new manifest.
   - Each fresh index load runs identity check plus reconciliation in the background.
   - `clearAll()` is only for the reset button.
   - Rationale: manifests are immutable per id, so wiping them every 15 minutes made any warm cache useless. Reconciliation removes pruned snapshots, including those pruned on another device once this device reloads the index.
@@ -890,7 +970,7 @@ stateDiagram-v2
   - Trade-offs: one slow manifest delays delivery of later ones, but not their downloads.
   - User confirmed: 2026-11-29
 
-- [x] ADR-6 **Memory budget:** weighted LRU, weight = 1 + file count, budget 50,000 weight units (estimated ~15 MB at ~300 B per file entry in memory). Evicted manifests are re-read from disk.
+- [x] ADR-6 **Memory budget:** weighted LRU, weight = 1 + file count, budget 150,000 weight units (estimated ~45 MB at ~300 B per file entry; raised from 50,000 in review because the measured vault's working set is ~50,000 and a sequential scan over a slightly smaller LRU gets no hits; user-confirmed 2026-11-29). Evicted manifests are re-read from disk.
   - Rationale: a full manifest is ~6,000 times heavier than a typical inc; a count cap of 50 is meaningless for that mix.
   - Trade-offs: a vault with more full-manifest weight than the budget reads some fulls from disk on each open (milliseconds each).
   - User confirmed: 2026-11-29
@@ -900,14 +980,31 @@ stateDiagram-v2
   - Trade-offs: on a cold cache the user waits with a notice instead of seeing rows.
   - User confirmed: 2026-11-29
 
+- [x] ADR-8 **Snapshot ids are validated at the disk boundary:** `ManifestDiskStore` checks every id against the shared `SNAPSHOT_ID_RE`; the cache touches disk only for ids with an index entry.
+  - Rationale: `loadChainToFull` follows `parent_id` from downloaded manifests; a crafted `../data` would otherwise read and then delete `data.json`. Today `snapshotPath()` blocks it only on the Dropbox path.
+  - Trade-offs: none beyond a regex test per call.
+  - User confirmed: 2026-11-29 (review fix)
+
+- [x] ADR-9 **Disconnect clears the local cache:** the Dropbox disconnect flow calls `clearAll()`; the clear button is always visible (PRD F6.1).
+  - Rationale: a user who disconnects to revoke access should not keep deleted-note names on disk.
+  - Trade-offs: reconnecting re-downloads manifests once.
+  - User confirmed: 2026-11-29
+
+- [x] ADR-10 **One cache generation instead of a store epoch:** `ManifestCache.generation` is bumped by `invalidateIndex`, `clearAll` and an identity reset; index loads and manifest loads capture it at start and neither assign the index nor remember/persist results when it moved. The store keeps a single FIFO queue for write/remove/clear.
+  - Rationale: the epoch captured at enqueue time missed loads that started before a clear (review SEC-004, ROB-001/002); the queue order already covers queued writes (COMPAT-005).
+  - Trade-offs: a load racing a clear is served once from Dropbox without caching.
+  - User confirmed: 2026-11-29 (review fix)
+
 ## Quality Requirements
 
 - **Performance** (baseline vault, 264 snapshots):
   - Second "Restore…" in a session completes in < 2 s, with 0 Dropbox manifest requests.
   - First "Restore…" after a restart with a warm disk completes in < 3 s, with 0 manifest requests (only the index).
   - Cold: the first version is rendered in < 5 s; the total stays rate-bound.
-  - Memory for cached manifests ≤ ~15 MB (budget 50,000 weight units; estimate, not measured).
-  - No single synchronous step above ~50 ms during a history load (`parse_ms_max`, checked in the live run).
+  - Memory for cached manifests ≤ ~45 MB (budget 150,000 weight units; estimate, not measured).
+  - No single synchronous step above ~50 ms during a history load (`parse_ms_max`, `longest_task_ms`, checked in the live run).
+  - The first "Restore…" after a local backup needs no index download (applyCommittedSnapshot).
+  - Cold first rows < 5 s applies to notes changed within the newest ~10 snapshots; an old, unchanged note is measured separately in the live run, together with `first_preview_ms`.
 - **Usability:**
   - Selection, focus and scroll stay stable while rows are appended.
   - Progress is announced politely, at most once per second.
@@ -930,7 +1027,9 @@ stateDiagram-v2
 
 **Feature 2 — no repeated downloads (PRD F2)**
 - [ ] WHEN `loadManifest` is called for an id that is already being loaded, THE SYSTEM SHALL return the same pending result instead of starting a second download.
-- [ ] WHEN a backup run finishes, THE SYSTEM SHALL drop only the snapshot index, keeping cached manifests.
+- [ ] WHEN a local backup commits a snapshot, THE SYSTEM SHALL append its index entry to the cached index and seed its manifest into memory and disk, without downloading the index.
+- [ ] WHEN a backup run commits nothing, THE SYSTEM SHALL leave index and manifests untouched.
+- [ ] WHEN a load settles, THE SYSTEM SHALL remove its in-flight reference only if it is still the registered promise for that id.
 - [ ] WHILE cached manifests exceed the memory budget, THE SYSTEM SHALL evict the least recently used ones from memory and read them from disk on next use.
 - [ ] WHEN the auto-selected version is materialized during a history load, THE SYSTEM SHALL reuse manifests in memory or in flight.
 
@@ -951,7 +1050,10 @@ stateDiagram-v2
 - [ ] IF collecting fails, THEN THE SYSTEM SHALL hide the notice, show the generic error toast and open no modal.
 
 **Feature 5 — trustworthy copy (PRD F5)**
-- [ ] WHEN the index is loaded, THE SYSTEM SHALL remove disk copies and in-memory manifests whose ids are not in the index.
+- [ ] WHEN the index is loaded, THE SYSTEM SHALL drop in-memory manifests whose ids are not in the index before serving any load, and remove such disk copies in the background unless the index is empty.
+- [ ] THE SYSTEM SHALL validate memory hits against the index entry exactly like disk copies.
+- [ ] IF an id does not match the snapshot id pattern, THEN THE SYSTEM SHALL treat it as absent on disk and never build a file path from it.
+- [ ] WHEN `invalidateIndex`, `clearAll` or an identity reset happens during a load, THE SYSTEM SHALL neither cache that load's index nor remember or persist its manifests.
 - [ ] IF a disk copy fails parsing or schema validation, or does not match its index entry (`id`, `type`, `parent_id`, `created_at`, `vault_prefix`), THEN THE SYSTEM SHALL discard it, re-download and replace it.
 - [ ] IF a downloaded manifest does not match its index entry, THEN THE SYSTEM SHALL use it for the load but not persist it.
 - [ ] WHEN the stored identity stamp differs from the current `vault_prefix` or `vault_id`, THE SYSTEM SHALL clear the folder before any disk read.
@@ -961,7 +1063,8 @@ stateDiagram-v2
 - [ ] THE SYSTEM SHALL show a destructive "Clear local manifest cache" action with an explanatory description in Settings → Advanced.
 - [ ] WHEN the action is clicked, THE SYSTEM SHALL ask for confirmation with Cancel as default; IF cancelled, THEN nothing changes.
 - [ ] WHEN confirmed, THE SYSTEM SHALL drop index, memory and disk copies, drop writes queued before the clear, and show a success notice.
-- [ ] IF some files cannot be removed, THEN THE SYSTEM SHALL show a partial-failure notice with the count.
+- [ ] IF some files cannot be removed, THEN THE SYSTEM SHALL show a partial-failure notice with the count and the folder.
+- [ ] WHEN Dropbox is disconnected, THE SYSTEM SHALL clear the local manifest cache.
 - [ ] WHILE a history load runs during a clear, THE SYSTEM SHALL let it complete from Dropbox without an error.
 
 **Feature 7 — diagnostics (PRD F7)**
@@ -977,10 +1080,12 @@ stateDiagram-v2
 
 - **Index staleness on non-designated devices (#163):** the index reloads only after a local backup, retention, repair or restart. Reconciliation inherits that delay.
 - **Same-minute id collisions (#164):** the cache guards itself by the entry match, but cannot fix the overwritten manifest. Such a manifest is never persisted, so it is downloaded again on every open until #164 is fixed.
-- **`snapshot_index.json` is ~3 MB** (blob hashes) and is re-downloaded after each backup. That stays as is; it is a separate optimisation.
+- **`snapshot_index.json` is ~3 MB** (blob hashes). It is no longer re-downloaded after local backups (ADR-4); it still is after retention and repair.
 
 ### Technical Debt
 
+- `listVersionsForPath` keeps no production caller; it stays as the thin wrapper over `VersionWalker` because its tests are the equivalence oracle, next to a frozen copy of the current algorithm in `tests/services/_legacy-list-versions.ts`. It is removed from `FileVersionsViewDeps.restoreService`.
+- Plugin-folder resolution exists twice (`PluginStore.ts:90-95`, `LegacyTokenMigration.ts:40-42`); a shared `resolvePluginDir(plugin)` replaces both and serves `manifest-cache/`.
 - `RestoreOperations` declares an unused `loader` dependency (`RestoreOperations.ts:33`). Leave it; it is out of scope.
 - `loadManifestsForHistory` and `invalidate()` are removed. All call sites (`main.ts`, `FileVersionsView`, tests) move to `HistoryLoader`, `invalidateIndex` and `clearAll` in the same change, so no dead API remains.
 - `src/main.ts` is ~1,570 lines and gains wiring here. Accepted existing debt; the show-history flow moves out into `fileHistoryOpener.ts`, other wiring stays.
@@ -992,8 +1097,9 @@ stateDiagram-v2
 - `parseSnapshotManifest` error messages can contain a vault path (`Manifest.ts:85-87`). Log only a reason code.
 - `getSettingDefinitions()` is synchronous. The clear button needs no async data. The Could-have size display stays out of scope.
 - A plugin folder copied together with `data.json` carries the same `vault_prefix` and `vault_id`. It then points at the same Dropbox vault, so its cached manifests are valid; the identity stamp only discards copies whose identity differs.
-- `vault_id` can change at runtime (adoption in `main.ts:1048`, `1464`). `ensureIdentity` runs on each fresh index load, and adoption paths call `invalidateIndex()`, so the next load re-checks identity.
-- Writes queued before `clear()` must be dropped: the store keeps an epoch, bumped by `clear()`; each queued write captures the epoch when enqueued and is skipped if it changed.
+- `vault_id` can change at runtime (adoption in `main.ts:1048`, `1464`). `VaultIdentity` gains an optional `onVaultIdChanged` hook (late-bound like the invalidator holder) so every adoption path, present or future, calls `invalidateIndex()`.
+- The real `DataAdapter` semantics (`list` returns `{files, folders}` with full vault-relative paths; whether `write` creates parent folders; `stat` of a missing path) are pinned by a shared fake (`tests/fixtures/fake-data-adapter.ts`) with its own contract tests and confirmed once by a short probe in the dev vault. `ensureIdentity` runs on each fresh index load, and adoption paths call `invalidateIndex()`, so the next load re-checks identity.
+- Loads that started before `clearAll()` must not cache their result: capture `generation` at load start (ADR-10). Writes already queued in the store run before the queued `clear()` and are deleted by it.
 - A slow index download blocks `onSnapshots`; the progress line must already show "Loading versions from Dropbox…" (existing string) until the total is known.
 - Tests: `MockEl` uses `attrs`, not `getAttribute`. `tests/ui/diagnostics-modal.test.ts:85` pins the old cache line and must be updated.
 - The Backup Browser and restore operations keep using `loadManifest` and benefit automatically. No UI change there.

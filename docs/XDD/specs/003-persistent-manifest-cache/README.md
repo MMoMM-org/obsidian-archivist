@@ -16,7 +16,7 @@
 |----------|--------|-------|
 | requirements.md | completed | 8 features, 37 acceptance criteria; approved 2026-11-29 |
 | solution.md | completed | 7 ADRs confirmed; 33 EARS criteria mapped to PRD features 1–8 |
-| plan/ | completed | 4 phases, 16 tasks (4 parallel: T1.1, T1.2, T4.1, T4.2) |
+| plan/ | completed | 4 phases, 18 tasks (4 parallel: T1.1, T1.3, T4.1, T4.2); revised after review |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
 
@@ -41,6 +41,10 @@
 | 2026-11-29 | Model tier: hard | Classifier recommended hard (adr_count=7; novel_pattern=true; high_risks=1). Accepted. |
 | 2026-11-29 | Plan written; parallel markers on T1.1, T1.2, T4.1, T4.2 | The classifier saw no parallel markers in the SDD; the plan added them where tasks touch disjoint files. Phase 3 runs sequentially (shared main.ts / strings.ts). |
 | 2026-11-29 | Validation (3 perspectives) — all findings fixed | 1 FAIL fixed: reconciliation now also drops pruned ids from memory (a pruned parent was still servable from memory). WARNs fixed: store-owned write epoch for clear vs write; HistoryLoader order exception for #164; T2.2 migrates all invalidate() call sites incl. integration tests; failure-case tests for every disk operation (L1); log `code` rule (no Error objects); historyProgress.ts extraction, FileVersionsView ≤ 571 lines; ~50 ms sync-step budget with parse_ms_max; F5.5 copied folder = same vault; button label; memoryBudgetWeight; optional SettingsContext field; PRD wording made numeric. Ambiguity score 24/100 before fixes. |
+| 2026-11-29 | Review (security, performance/concurrency, patterns/simplification, tests): REQUEST CHANGES → all findings incorporated | Critical fixes: snapshot ids validated at the disk boundary (ADR-8, path traversal could delete data.json); memory hits validated against the index (found by all four reviewers); one cache generation + in-flight cleanup by promise identity, store epoch dropped (ADR-10); frozen legacy oracle for VersionWalker; real-cache preview concurrency test; shared fake DataAdapter with probe. Also: hash-set + device_id in matchesEntry; HistoryLoader pins entries, reorder buffer, timeouts, immediate abort, unconditional time slicing; required SettingsContext field with notice in main.ts; troubleshooting.md log events; resolvePluginDir; onVaultIdChanged hook. |
+| 2026-11-29 | After a local backup: append the committed entry instead of dropping the index | User choice (review C4). BackupService returns an additive `committed` field; saves the ~3 MB index download after every backup. |
+| 2026-11-29 | Memory budget 150,000 weight units (~45 MB) | User choice (review ROB-005); the measured working set is ~50,000, so 50,000 thrashed on every scan. |
+| 2026-11-29 | Disconnect clears the local cache; clear button always visible | User choice (review SEC-003, COMPAT-003). New PRD criterion F6.7; F6.1 changed to any connection state. |
 | 2026-11-29 | Reset only via a settings button (Advanced, with confirm), no command | User choice. Diagnostics shows count and size. |
 
 ## Context

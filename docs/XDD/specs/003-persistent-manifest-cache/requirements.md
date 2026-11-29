@@ -136,11 +136,12 @@ A saved manifest is damaged (for example Obsidian closed mid-write), or it does 
   - [ ] Given the newest version is auto-selected while the history is still loading, When its preview is built, Then manifests already loaded or being loaded are reused, not downloaded a second time.
   - [ ] Given a backup runs and commits nothing (no changes), When the user opens "Restore…" afterwards, Then no manifest is downloaded again.
   - [ ] Given the vault has many large full snapshots, When manifests are held for reuse, Then the memory they use stays within a fixed budget, and manifests pushed out of memory are read back from the device, not from Dropbox.
+  - [ ] Given a backup on this device committed a new snapshot, When the user opens "Restore…" afterwards, Then the new snapshot is listed without downloading the snapshot list or its manifest again.
 
 #### Feature 3: Version list grows while loading, newest first
 - **User Story:** As the restorer, I want to see the newest versions within seconds and watch the list grow, so that I know the plugin is working and can often act before loading finishes.
 - **Acceptance Criteria:**
-  - [ ] Given no manifest is saved yet (first use) and the note exists in the newest snapshots, When the user opens "Restore…", Then the first versions are listed within 5 seconds and the newest version is selected and previewed (verified in the live check on the baseline vault).
+  - [ ] Given no manifest is saved yet (first use) and the note changed within the newest ~10 snapshots, When the user opens "Restore…", Then the first versions are listed within 5 seconds and the newest version is selected and previewed (verified in the live check on the baseline vault).
   - [ ] Given the list is still loading, When more versions arrive, Then they are added below the existing rows. The user's current selection, keyboard focus and scroll position do not change.
   - [ ] Given the list is still loading, When the user moves through the rows with the arrow keys, Then navigation reaches every row shown so far, including rows added after the list first appeared.
   - [ ] Given the list is loading, When snapshots are checked, Then a progress line shows how many snapshots have been checked out of how many, updated and announced to screen readers at most once per second.
@@ -169,12 +170,13 @@ A saved manifest is damaged (for example Obsidian closed mid-write), or it does 
 #### Feature 6: Clear the saved manifests from settings
 - **User Story:** As the maintainer, I want a button to delete the saved manifests, so that I can reclaim space or rule out the local copy when troubleshooting.
 - **Acceptance Criteria:**
-  - [ ] Given the plugin is connected, When the user opens Settings → Advanced, Then a "Clear local manifest cache" button is shown with a short explanation that it only removes a local copy and no backups.
+  - [ ] Given any connection state (connected or not), When the user opens Settings → Advanced, Then a "Clear local manifest cache" button is shown with a short explanation that it only removes a local copy and no backups.
   - [ ] Given the settings are open, When the user clicks the button, Then a confirmation dialog appears with Cancel as the default action.
   - [ ] Given the confirmation dialog is open, When the user confirms, Then all saved manifests of this device are deleted, the in-memory copies are dropped, and a notice confirms it.
   - [ ] Given the confirmation dialog is open, When the user cancels, Then nothing is deleted.
   - [ ] Given a version list is loading, When the cache is cleared, Then that load completes, downloading what it still needs, without an error or a half-empty list.
-  - [ ] Given the user confirmed, When deletion of some files fails, Then the notice says the cache could not be fully cleared.
+  - [ ] Given the user confirmed, When deletion of some files fails, Then the notice says the cache could not be fully cleared and names the folder.
+  - [ ] Given manifests are saved on the device, When the user disconnects Dropbox, Then the saved manifests are deleted.
 
 ### Should Have Features
 
@@ -287,7 +289,9 @@ All tracking stays on the device: the debug log (only with diagnostic logging on
 | Appending rows breaks keyboard navigation or loses focus, as before #137 | Medium | Medium | Acceptance criteria in Feature 3; tests for focus and arrow keys while loading |
 | Holding many large manifests in memory slows Obsidian | Medium | Low | Fixed memory budget; the rest is read back from the device |
 | Users who sync the vault folder with iCloud or Syncthing carry 10+ MB of saved manifests around | Low | Medium | Documentation (Feature 8) explains how to exclude them; the clear button reclaims the space |
-| Saved manifests reveal deleted note names to someone with access to the device | Low | Low | Documented in PRIVACY.md; same exposure as the manifests on Dropbox; clear button |
+| Saved manifests reveal deleted note names to someone with access to the device | Low | Low | Documented in PRIVACY.md; same exposure as the manifests on Dropbox; clear button; cleared on Dropbox disconnect |
+| A local process edits a saved manifest so a restore picks a different file version | Medium | Low | Each saved copy must match its snapshot listing including all file fingerprints; restore still verifies every file |
+| A manipulated snapshot name points outside the cache folder | High | Low | Snapshot names are checked against the fixed name pattern before any file access |
 
 ## Open Questions
 

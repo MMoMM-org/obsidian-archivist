@@ -114,11 +114,11 @@ PRD acceptance criteria are referenced as `PRD/F<feature>.<n>`, where n is the c
 
 **Key Design Decisions**:
 
-- **ADR-1/2**: `ManifestDiskStore` (src/infra) owns `manifest-cache/<id>.json` + `meta.json {schema, vault_prefix, vault_id}`; identity mismatch clears the folder; own write queue.
-- **ADR-3**: direct `adapter.write`; on read parse + schema + match against the index entry (id, type, parent_id, created_at, vault_prefix); mismatching downloads are used but not persisted (#164).
-- **ADR-4**: backup/retention/repair/adoption call `invalidateIndex()` (index only); each fresh index load runs identity check + background reconciliation; `clearAll()` only for the settings button.
-- **ADR-5**: `HistoryLoader` uses an ordered window of 8 feeding `VersionWalker` newest first; `listVersionsForPath` delegates to `VersionWalker`; abort via `AbortSignal`.
-- **ADR-6/7**: weighted LRU (1 + file count, budget 50,000 weight units); show history opens its modal on completion with a notice after 500 ms.
+- **ADR-1/2/8**: `ManifestDiskStore` (src/infra) owns `manifest-cache/<id>.json` + `meta.json {schema, vault_prefix, vault_id}`; identity mismatch clears the folder; one FIFO queue for write/remove/clear; every id checked against `SNAPSHOT_ID_RE` before a path is built.
+- **ADR-3**: direct `adapter.write`; every served manifest (memory, disk, persisted download) matches its index entry (id, type, parent_id, created_at, device_id, vault_prefix, file-hash set = `blob_hashes`); mismatching downloads are used but not persisted (#164).
+- **ADR-4/10**: local backups call `applyCommittedSnapshot()` (no index download); retention/repair/vault id changes call `invalidateIndex()`; reconcile memory synchronously, disk in the background; one cache `generation` captured at load start guards against stale results.
+- **ADR-5**: `HistoryLoader` (against `HistorySource`) uses an ordered window of 8 + reorder buffer 24 + 30 s item timeout, feeds `VersionWalker` newest first, slices work every ~12 ms, aborts immediately; `listVersionsForPath` delegates to `VersionWalker` and a frozen legacy copy is the test oracle.
+- **ADR-6/7/9**: weighted LRU (budget 150,000 weight units); show history opens its modal on completion with a notice after 500 ms; disconnect clears the cache; the clear button is always visible.
 
 **Implementation Context**:
 
@@ -139,6 +139,7 @@ Notes for implementers:
 - `tests/ui/diagnostics-modal.test.ts:85` pins the current cache line and must change with T3.5.
 - Never log manifest parse error messages, paths, `deleted`/`renames` entries or `vault_name`. Errors are logged as `code = err.code ?? err.name ?? 'unknown'`; never pass the Error object to the logger.
 - Sizes in UI and diagnostics use the existing `formatBytes` (`src/ui/FileHistoryModal.ts`).
+- Filesystem tests use the shared `tests/fixtures/fake-data-adapter.ts` (T1.1); logging tests use the sentinel `/SECRET/vault/Notes/diary.md`.
 - Perf tests never gate a build. Live timing on the user's vault is announced to and run by the user (T4.3).
 
 ---
@@ -176,11 +177,17 @@ Before this plan is ready for implementation, verify:
 
 | PRD feature | Criteria | Task(s) |
 |---|---|---|
-| F1 survives restart | F1.1–F1.4 | T2.1 (disk tier), T1.1 (store), T3.1 (wiring), T4.2 (restart e2e) |
-| F2 no repeated downloads | F2.1–F2.4 | T2.1 (sharing, budget), T2.2 (invalidateIndex), T3.1 (backup call site), T4.2 |
-| F3 progressive list | F3.1–F3.9 | T1.2 (walker), T2.3 (ordered loader, abort), T3.2 (view) |
-| F4 show history | F4.1–F4.3 | T3.3 |
-| F5 trustworthy copy | F5.1–F5.5 | T2.1 (entry match), T2.2 (identity, reconcile), T1.1 (identity stamp) |
-| F6 clear | F6.1–F6.6 | T2.2 (clearAll, generation), T3.4 (button) |
+| F1 survives restart | F1.1–F1.4 | T1.2 (store), T2.1 (disk tier), T3.1 (wiring), T4.2 (restart e2e) |
+| F2 no repeated downloads | F2.1–F2.5 | T2.1 (sharing, budget), T2.2 (lifecycle, commit), T2.4 (preview concurrency), T3.1 (backup call site), T4.2 |
+| F3 progressive list | F3.1–F3.9 | T1.3 (walker + oracle), T2.3 (ordered loader, abort), T3.2 (view) |
+| F4 show history | F4.1–F4.3 | T3.3, T4.2 |
+| F5 trustworthy copy | F5.1–F5.5 | T1.2 (identity stamp, id check), T2.1 (entry match), T2.2 (identity, reconcile), T4.2 |
+| F6 clear | F6.1–F6.7 | T1.2 (clear), T2.2 (clearAll, generation), T3.1 (disconnect), T3.4 (button) |
 | F7 diagnostics | F7.1–F7.3 | T2.2 (stats), T3.5 |
 | F8 documentation | F8.1–F8.3 | T4.1 |
+
+### Unverified acceptance gates (residual risk)
+
+- Timing targets (< 2 s, < 3 s, first rows < 5 s, ≤ ~50 ms slices) are verified only in the user's live run (T4.3), per the repo's perf-test rule.
+- Obsidian Sync not transferring `manifest-cache/` is user-confirmed, not tested.
+- Real `DataAdapter` semantics are pinned by the fake's contract tests plus one probe in the dev vault (T1.1).
