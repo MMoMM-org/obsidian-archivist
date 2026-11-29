@@ -15,7 +15,7 @@
 | Document | Status | Notes |
 |----------|--------|-------|
 | requirements.md | completed | 8 features, 37 acceptance criteria; approved 2026-11-29 |
-| solution.md | completed | 7 ADRs confirmed; 31 EARS criteria mapped to PRD features 1–8 |
+| solution.md | completed | 7 ADRs confirmed; 33 EARS criteria mapped to PRD features 1–8 |
 | plan/ | pending | |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
