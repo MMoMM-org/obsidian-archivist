@@ -187,6 +187,7 @@ Consequences of not solving it:
   | Hard storage limit (GB) | quota, space |
   | Dry-run mode (no uploads) | test, simulate |
   | Diagnostic logging (paths visible in logs) | debug, log |
+  | Local manifest cache (added by spec 003, #134) | reset, local data, troubleshoot |
   - [ ] Given a search for a word unrelated to any synonym or label, When the user searches, Then Archivist settings do not appear in the results
 
 ### Could Have Features

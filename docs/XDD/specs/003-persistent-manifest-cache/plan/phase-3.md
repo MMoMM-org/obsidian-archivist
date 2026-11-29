@@ -124,7 +124,7 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
      - [ ] Renames shown correctly in later batches `[ref: PRD/F3.8]`
      - [ ] Abort on note switch or close `[ref: PRD/F3.9]`
 
-- [ ] **T3.3 Show history via HistoryLoader** `[activity: frontend-ui]`
+- [x] **T3.3 Show history via HistoryLoader** `[activity: frontend-ui]`
 
   1. Prime: `[ref: SDD/Runtime View; Secondary Flow: Show history]` `[ref: SDD/ADR-7]`; `src/main.ts` l.1145-1188; `registerShowHistoryCommand` (`src/ui/Commands.ts:111`)
   2. Test (`src/ui/fileHistoryOpener.ts`, injected `now`/`schedule`/`clear`):
@@ -147,7 +147,7 @@ Connects the cache and loader to Obsidian: wiring, the progressive File versions
 
   - **Carried over from phase 2 validation:** `ManifestFetch` throws a `PathError` whose message embeds the parse error text, which can quote vault paths. The show-history and view catch paths must log by `errCode` only, never `message`.
 
-- [ ] **T3.4 Clear button in Settings → Advanced** `[activity: frontend-ui]`
+- [x] **T3.4 Clear button in Settings → Advanced** `[activity: frontend-ui]`
 
   1. Prime:
      - `[ref: SDD/User Interface & UX; clear button]` `[ref: SDD/Runtime View; Clear]` `[ref: SDD/ADR-9]`
