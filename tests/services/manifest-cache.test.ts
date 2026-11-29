@@ -983,6 +983,40 @@ describe('ManifestCache identity', () => {
     expect(await folderFiles(h.adapter)).toEqual([filePath(ID_FULL), META_PATH].sort());
   });
 
+  // A settled cold-start reset belongs to the loads that waited on it: a later pinned load must not
+  // mistake a clear or an invalidation for "its own" reset (ADR-10).
+  const laterBumps = {
+    clearAll: (cache: ManifestCache) => cache.clearAll(),
+    invalidateIndex: (cache: ManifestCache) => cache.invalidateIndex(),
+  };
+  for (const [bumpName, bump] of Object.entries(laterBumps)) {
+    for (const together of [false, true]) {
+      const how = together ? 'started together with Promise.all' : 'awaited one after the other';
+      it(`a pinned load after a settled cold-start reset is not cached across ${bumpName}, ${how}`, async () => {
+        const s = snap(ID_FULL);
+        const h = setup({ snaps: [s], persistence: true, stamp: false });
+        await h.cache.ensureIndexLoaded();
+        await h.cache.whenIdle();
+        expect(logged(h.logger, 'manifest_cache_identity_reset')).toEqual([{}]);
+
+        let source: ManifestSource;
+        if (together) {
+          [{ source }] = await Promise.all([h.cache.loadManifestWithSource(ID_FULL, s.entry), bump(h.cache)]);
+        } else {
+          const load = h.cache.loadManifestWithSource(ID_FULL, s.entry);
+          await bump(h.cache);
+          ({ source } = await load);
+        }
+        await h.cache.whenIdle();
+
+        expect(source).toBe('dropbox');
+        expect(h.cache.getStats().memoryEntries).toBe(0);
+        expect(vi.mocked(h.store.write).mock.calls.map(([id]) => id)).not.toContain(ID_FULL);
+        expect(h.adapter.peekFile(filePath(ID_FULL))).toBeUndefined();
+      });
+    }
+  }
+
   it('an index load concurrent with a pinned load joins its running identity check', async () => {
     const s = snap(ID_FULL);
     const h = setup({ snaps: [s], persistence: true, stamp: false });
@@ -1174,6 +1208,21 @@ describe('ManifestCache.applyCommittedSnapshot', () => {
     await running;
 
     expect(await sourceOf(h.cache, ID_FULL)).toBe('memory');
+  });
+
+  it('a commit seeded while the reconcile lists the disk is kept on disk', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)], persistence: true });
+    const listHold = h.adapter.hold('list');
+    await h.cache.ensureIndexLoaded();
+    await listHold.reached; // the reconcile holds the index it started with
+
+    h.cache.applyCommittedSnapshot(committed.entry, committed.manifest);
+    await h.flush(); // the seeded copy is on disk before the listing runs
+    listHold.release();
+    await h.cache.whenIdle();
+
+    expect(h.adapter.peekFile(filePath(ID_INC))).toBe(JSON.stringify(committed.manifest));
+    expect(logged(h.logger, 'manifest_cache_evicted')).toEqual([]);
   });
 
   it('does not append an id the index already lists', async () => {

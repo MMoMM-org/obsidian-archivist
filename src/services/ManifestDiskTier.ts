@@ -5,8 +5,9 @@
 // - Identity: every fresh index load runs one check (`check()`), joining one
 //   still running; disk reads wait for the latest one (`ready()`). A stamp
 //   mismatch clears the folder and calls `onReset`, so the cache drops copies
-//   of the other identity. A failing check turns the tier off for the session
-//   (`manifest_cache_disabled {code}`).
+//   of the other identity. Only callers that awaited the resetting check see
+//   'reset'; once it settled, `ready()` reports 'kept' (ADR-10). A failing
+//   check turns the tier off for the session (`manifest_cache_disabled {code}`).
 // - Background work (writes, removals, reconciliation) is fire-and-forget but
 //   tracked, so `whenIdle()` can await it in tests and diagnostics.
 // - Clear and stats never reject; failures come back as counts and codes.
@@ -28,7 +29,7 @@ export type IdentityOutcome = 'kept' | 'reset' | 'off';
 const settle = (): void => undefined;
 
 export class ManifestDiskTier {
-  /** The latest identity check. Null until the next index load or disk read starts one. */
+  /** The latest identity check ('kept' once a reset settled). Null until the next index load or disk read starts one. */
   private identity: Promise<IdentityOutcome> | null = null;
   /** The check still running; it started under the current cache generation (any drop forgets it). */
   private running: Promise<IdentityOutcome> | null = null;
@@ -109,24 +110,30 @@ export class ManifestDiskTier {
   private startCheck(): Promise<IdentityOutcome> {
     const persistence = this.persistence;
     if (!persistence || this.disabled) return Promise.resolve('off');
-    const check = this.runCheck(persistence);
+    const check: Promise<IdentityOutcome> = this.runCheck(persistence).then((outcome) => this.settleCheck(check, outcome));
     this.running = check;
     return check;
   }
 
   private async runCheck(persistence: DiskPersistence): Promise<IdentityOutcome> {
-    let outcome: IdentityOutcome;
     try {
-      outcome = await persistence.store.ensureIdentity(await persistence.getIdentity());
+      return await persistence.store.ensureIdentity(await persistence.getIdentity());
     } catch (err) {
       this.disabled = true;
       this.logger.debug('manifest_cache_disabled', { code: errCode(err) });
-      outcome = 'off';
+      return 'off';
     }
-    // Before onReset, so an index load under the bumped generation runs its own check. Clearing a
-    // newer check's marker (after a forget) only costs a duplicate check.
-    this.running = null;
-    if (outcome === 'reset') this.onReset();
+  }
+
+  /**
+   * Runs before any caller of `check` resumes. A reset is reported only to those callers: a later
+   * `ready()` gets 'kept', so a pinned load cannot take a later clear or invalidation for its own reset.
+   */
+  private settleCheck(check: Promise<IdentityOutcome>, outcome: IdentityOutcome): IdentityOutcome {
+    if (this.running === check) this.running = null; // before onReset: a load under the bumped generation checks anew
+    if (outcome !== 'reset') return outcome;
+    if (this.identity === check) this.identity = Promise.resolve('kept');
+    this.onReset();
     return outcome;
   }
 

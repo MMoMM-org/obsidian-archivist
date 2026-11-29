@@ -272,7 +272,7 @@ export class ManifestCache implements ManifestLoader {
   /** Identity check and download run in parallel; the index is kept only if no other generation started. */
   private async downloadIndex(gen: number): Promise<LoadedIndex> {
     const { dropbox, vaultPrefix, logger } = this.deps;
-    const { index, identity } = await fetchSnapshotIndex(dropbox, vaultPrefix, () => this.disk.check(), logger);
+    const [identity, index] = await Promise.all([this.disk.check(), fetchSnapshotIndex(dropbox, vaultPrefix, logger)]);
     const settledGen = gen + (identity === 'reset' ? 1 : 0); // a reset bumped once on this load's behalf
     const loaded: LoadedIndex = { index, byId: new Map(index.snapshots.map((s) => [s.id, s])), startGen: gen, settledGen };
     if (this.generation === settledGen) this.adoptIndex(loaded);
