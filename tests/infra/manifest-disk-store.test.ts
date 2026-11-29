@@ -209,6 +209,7 @@ describe('ManifestDiskStore — read and write', () => {
     vi.advanceTimersByTime(3_000);
     await expect(pending).resolves.toBeNull();
     hold.release();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('returns the text when the read finishes just before 3 s', async () => {
@@ -221,11 +222,12 @@ describe('ManifestDiskStore — read and write', () => {
     vi.advanceTimersByTime(2_999);
     hold.release();
     await expect(pending).resolves.toBe('{}');
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
 describe('ManifestDiskStore — id validation (ADR-8)', () => {
-  const badIds = ['../data', '../../x', 'a/b', 'a\\b', '%2e%2e', `${ID_A}\0`, '', `${ID_A}.json`, ` ${ID_A}`];
+  const badIds = ['../data', '../../x', 'a/b', 'a\\b', '%2e%2e', `${ID_A}\0`, '', `${ID_A}.json`, ` ${ID_A}`, `${ID_A}\n`];
   const calls: Array<[string, (s: ManifestDiskStore, id: string) => Promise<unknown>]> = [
     ['read', (s, id) => s.read(id)],
     ['write', (s, id) => s.write(id, '{"evil":true}')],
@@ -292,6 +294,36 @@ describe('ManifestDiskStore — queue', () => {
     expect(await folderFiles(adapter)).toEqual([META]);
     await store.write(ID_C, '{"c":1}');
     expect(adapter.peekFile(manifestPath(ID_C))).toBe('{"c":1}');
+  });
+
+  it('rejects only the failing ensureIdentity caller and runs the work queued around it', async () => {
+    const onUnhandled = vi.fn();
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { adapter, store } = setup();
+      adapter.seedFile(META, stamp({ vaultPrefix: 'other', vaultId: null }));
+      adapter.injectFault('list', { code: 'EACCES' });
+      const log = mutationLog(adapter);
+      const before = store.write(ID_A, '{"a":1}');
+      const failing = store.ensureIdentity(IDENTITY);
+      const after = store.write(ID_B, '{"b":1}');
+      const cleared = store.clear(IDENTITY);
+
+      await expect(before).resolves.toBeUndefined();
+      await expect(failing).rejects.toMatchObject({ code: 'EACCES' });
+      await expect(after).resolves.toBeUndefined();
+      await expect(cleared).resolves.toEqual({ failed: 0 });
+
+      expect(log.slice(0, 2)).toEqual([`write ${manifestPath(ID_A)}`, `write ${manifestPath(ID_B)}`]);
+      expect(log.slice(-2)).toEqual([`remove ${META}`, `write ${META}`]);
+      expect(await folderFiles(adapter)).toEqual([META]);
+      expect(adapter.peekFile(META)).toBe(stamp(IDENTITY));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(onUnhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
 

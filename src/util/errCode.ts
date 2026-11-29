@@ -6,7 +6,8 @@
 
 export function errCode(err: unknown): string {
   if (typeof err !== 'object' || err === null) return 'unknown';
-  const { code, name } = err as { code?: unknown; name?: unknown };
+  const code = 'code' in err ? err.code : undefined;
+  const name = 'name' in err ? err.name : undefined;
   if (typeof code === 'string' && code !== '') return code;
   if (typeof code === 'number') return String(code);
   if (typeof name === 'string' && name !== '') return name;

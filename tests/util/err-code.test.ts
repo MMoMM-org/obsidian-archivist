@@ -23,7 +23,7 @@ describe('errCode', () => {
     expect(errCode(new TypeError('boom /SECRET/path'))).toBe('TypeError');
   });
 
-  it.each([undefined, null, 'a string error /SECRET', 42, {}, { code: '' , name: '' }])(
+  it.each([undefined, null, 'a string error /SECRET', 42, {}, { code: '', name: '' }])(
     'returns unknown for %j',
     (value) => {
       expect(errCode(value)).toBe('unknown');
