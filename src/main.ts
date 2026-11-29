@@ -23,6 +23,8 @@ import { DiagnosticsModal } from './ui/DiagnosticsModal';
 import { MaintenanceScheduler } from './services/MaintenanceScheduler';
 import { StorageProbe } from './services/StorageProbe';
 import { ManifestCache, type ManifestCacheStats } from './services/ManifestCache';
+import { createManifestPersistence, disconnectWithCacheClear, runBackupWithCache } from './services/ManifestCacheWiring';
+import { HistoryLoader } from './services/HistoryLoader';
 import { RestoreService } from './services/RestoreService';
 import { RestoreOperations } from './services/RestoreOperations';
 import { NoticeCenter } from './ui/NoticeCenter';
@@ -178,6 +180,7 @@ export default class ArchivistPlugin extends Plugin {
   _backupService: BackupService | null = null;
   _restoreService: RestoreService | null = null;
   _manifestCache: ManifestCache | null = null;
+  _historyLoader: HistoryLoader | null = null;
   _noticeCenter: NoticeCenter | null = null;
   _fsm: SchedulerFSM | null = null;
 
@@ -358,6 +361,15 @@ export default class ArchivistPlugin extends Plugin {
       vaultPrefix,
     });
 
+    // Late-bound ManifestCache invalidator. ManifestCache is built below
+    // (Step 9), but VaultIdentity, RetentionService and RepairService — all
+    // built before it — must drop the cached index after they change the
+    // vault id or mutate the snapshot index. The mutable holder lets us wire
+    // the callback once ManifestCache exists without forcing a circular
+    // construction order. Before that (the initial ensureLocalVaultId) there
+    // is nothing cached, so the no-op is correct.
+    const manifestCacheInvalidator: { invalidate: (() => void) | null } = { invalidate: null };
+
     // VaultIdentity — vault-fingerprint guard. Generates a local UUID on
     // first plugin load, claims the Dropbox folder on first FULL, and
     // blocks backup writes when the IDs disagree. See
@@ -368,6 +380,8 @@ export default class ArchivistPlugin extends Plugin {
       vaultPrefix,
       vaultName,
       logger: this.logger,
+      // Adoption or regeneration: copies stamped with the old id must not be reused (PRD F5.4).
+      onVaultIdChanged: () => manifestCacheInvalidator.invalidate?.(),
     });
     // Generate the local vault_id immediately so any subsequent code
     // (settings tab, backup invocations) sees a populated identity. The
@@ -401,7 +415,7 @@ export default class ArchivistPlugin extends Plugin {
     // rebuild a corrupt index mid-commit and retry the append. The mutable
     // holder lets us wire the callback once RepairService exists without
     // forcing a circular construction order — same pattern as
-    // manifestCacheInvalidator below.
+    // manifestCacheInvalidator above.
     const indexRebuilder: { rebuild: (() => Promise<void>) | null } = { rebuild: null };
 
     const backupService = new BackupService({
@@ -445,13 +459,6 @@ export default class ArchivistPlugin extends Plugin {
       // diagnostic identifier rather than the placeholder it used to be.
       deviceId: () => deviceCoordinator.getOrCreateDeviceId(),
     });
-
-    // Late-bound ManifestCache invalidator. ManifestCache is built below
-    // (Step 9), but RetentionService and RepairService — both built here
-    // before ManifestCache — need to flush the cache after they mutate the
-    // snapshot index. The mutable holder lets us wire the callback once
-    // ManifestCache exists without forcing a circular construction order.
-    const manifestCacheInvalidator: { invalidate: (() => void) | null } = { invalidate: null };
 
     const retentionService = new RetentionService({
       dropbox: dropboxProxy as unknown as DropboxClient,
@@ -512,12 +519,23 @@ export default class ArchivistPlugin extends Plugin {
     // ---------------------------------------------------------------------------
     // Step 9: ManifestCache + RestoreService + RestoreOperations
     // ---------------------------------------------------------------------------
+    // Persistent tier in <pluginDir>/manifest-cache/ (spec 003): adapter
+    // writes only, so the copies never travel with Obsidian Sync.
     const manifestCache = new ManifestCache({
       dropbox: dropboxProxy as unknown as DropboxClient,
       vaultPrefix,
       logger: this.logger,
+      persistence: createManifestPersistence({
+        plugin: this,
+        vaultPrefix,
+        loadVaultId: () => pluginStore.loadVaultId(),
+        logger: this.logger,
+      }),
     });
     this._manifestCache = manifestCache;
+    // One loader for both history surfaces (File versions view, Show history).
+    const historyLoader = new HistoryLoader({ source: manifestCache, logger: this.logger });
+    this._historyLoader = historyLoader;
     // Late-bind the manifest-cache invalidator now that ManifestCache
     // exists. Without this, RetentionService and RepairService can mutate
     // the on-Dropbox snapshot index but the Backup Browser keeps showing
@@ -689,10 +707,11 @@ export default class ArchivistPlugin extends Plugin {
       this.logger.debug('backup_run_started', { kind: pending.type, reason: runReason });
       void (async () => {
         try {
-          const result =
-            pending.type === 'full'
-              ? await backupService.runFull()
-              : await backupService.runIncremental();
+          // Appends a committed snapshot to the cached index (no ~3 MB index
+          // download, ADR-4); a failed run invalidates it before rethrowing.
+          const result = await runBackupWithCache(manifestCache, () =>
+            pending.type === 'full' ? backupService.runFull() : backupService.runIncremental(),
+          );
           this.logger.debug('backup_run_done', {
             kind: pending.type,
             reason: runReason,
@@ -708,8 +727,6 @@ export default class ArchivistPlugin extends Plugin {
             lastCommitRef.inc = now;
           }
 
-          // T3.1 (#134) switches this to applyCommittedSnapshot with the run's committed entry.
-          manifestCache.invalidateIndex();
           // Clear the chain-recovery banner if it was raised — recovery FULL
           // just succeeded. Idempotent when no banner exists.
           noticeCenter.clearPersistent('CHAIN_RECOVERY');
@@ -1299,7 +1316,8 @@ export default class ArchivistPlugin extends Plugin {
             : null;
         },
         disconnect: async () => {
-          await tokenStore.clear();
+          // Tokens first, then the local manifest copies (ADR-9).
+          await disconnectWithCacheClear(() => tokenStore.clear(), manifestCache);
           // Settings tab needs to switch back to the empty-state view.
           await this.settingsTab?.refresh();
         },
@@ -1389,6 +1407,7 @@ export default class ArchivistPlugin extends Plugin {
       return new FileVersionsView(leaf, {
         restoreService,
         manifestCache,
+        historyLoader,
         restoreOperations,
         noticeCenter: {
           showPersistent: (code, message, opts) =>

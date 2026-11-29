@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { App } from '../fixtures/obsidian-mock';
+import { App, WorkspaceLeaf } from '../fixtures/obsidian-mock';
 // 'obsidian' is aliased to tests/fixtures/obsidian-mock.ts in vitest.config.ts
 // so src/main.ts receives the mock when imported here.
 import ArchivistPlugin from '../../src/main';
+import { FILE_VERSIONS_VIEW_TYPE } from '../../src/ui/FileVersionsView';
 
 describe('ArchivistPlugin lifecycle', () => {
   let app: App;
@@ -61,6 +62,19 @@ describe('ArchivistPlugin lifecycle', () => {
     const totalAfter = [...app.workspace._listeners.values()]
       .reduce((n, s) => n + s.size, 0);
     expect(totalAfter).toBe(0);
+  });
+
+  it('the File versions view gets the plugin-wide HistoryLoader (spec 003 T3.1)', async () => {
+    const register = vi.spyOn(plugin, 'registerView');
+    await plugin.onload();
+
+    const creator = register.mock.calls.find(([type]) => type === FILE_VERSIONS_VIEW_TYPE)?.[1] as
+      | ((leaf: WorkspaceLeaf) => { deps: { historyLoader?: unknown } })
+      | undefined;
+    const view = creator?.(new WorkspaceLeaf());
+
+    expect(plugin._historyLoader).not.toBeNull();
+    expect(view?.deps.historyLoader).toBe(plugin._historyLoader);
   });
 
   it('loadSettings returns empty object when data.json is absent', async () => {

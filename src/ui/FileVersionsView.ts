@@ -21,6 +21,7 @@ import { ItemView, MarkdownRenderChild, type WorkspaceLeaf, type App } from 'obs
 import type { SnapshotManifest } from '../model/Manifest';
 import type { SnapshotIndexEntry, SnapshotTier } from '../model/SnapshotIndex';
 import type { TierLookup } from '../services/retention/evaluator';
+import type { HistoryLoader } from '../services/HistoryLoader';
 import type { VersionEntry } from '../services/RestoreService';
 import { ChainError } from '../model/Errors';
 import {
@@ -70,6 +71,8 @@ export interface FileVersionsRestoreOpsSubset {
 export interface FileVersionsViewDeps {
   restoreService: FileVersionsRestoreServiceSubset;
   manifestCache: FileVersionsManifestCacheSubset;
+  /** The plugin-wide loader shared with Show history; the progressive load (T3.2, #134) reads it. */
+  historyLoader?: Pick<HistoryLoader, 'load'>;
   restoreOperations: FileVersionsRestoreOpsSubset;
   noticeCenter: PreviewAdvisoryNoticeCenter;
   /** Returns true when the given vault-relative path exists in the live vault. */

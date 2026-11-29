@@ -103,6 +103,21 @@ const NOOP_LOGGER: Logger = {
  *  pulling in the full Hasher module. Production code passes `sha256hex`. */
 export type HasherFn = (bytes: Uint8Array) => Promise<string>;
 
+/** The snapshot a run committed, so the manifest cache can keep its index (spec 003, ADR-4). */
+export interface CommittedSnapshot {
+  /** The entry appended to snapshot_index.json. */
+  entry: SnapshotIndexEntry;
+  manifest: SnapshotManifest;
+  /** True when the append self-healed a corrupt index by rebuilding it. */
+  indexRebuilt: boolean;
+}
+
+export interface BackupRunResult {
+  filesWritten: number;
+  /** Absent on no-change runs. */
+  committed?: CommittedSnapshot;
+}
+
 export interface BackupServiceDeps {
   dropbox: DropboxClient;
   vault: VaultAdapter;
@@ -339,7 +354,7 @@ export class BackupService {
    * to the user and scheduling recovery. Orphan blobs left by a mid-upload
    * crash are GC candidates (Phase 6).
    */
-  async runFull(opts?: { exclusionsApplied?: string[] | null }): Promise<{ filesWritten: number }> {
+  async runFull(opts?: { exclusionsApplied?: string[] | null }): Promise<BackupRunResult> {
     const exclusionsApplied = opts?.exclusionsApplied ?? null;
     const createdAt = this.now();
     this.logger.info(`Starting full backup at ${hhmmssNow()}`);
@@ -410,7 +425,7 @@ export class BackupService {
 
       // --- Steps 2-7: crash-safe commit protocol ---
       this.progress?.setPhase('committing', 1);
-      await this.commitSnapshot({
+      const committed = await this.commitSnapshot({
         manifest,
         fileBytes: fileData,
         parallelism,
@@ -438,7 +453,7 @@ export class BackupService {
       const fileCount = Object.keys(manifest.files).length;
       this.logger.info(`full backup done at ${hhmmssNow()}`);
       this.logger.info(`${fileCount} files written`);
-      return { filesWritten: fileCount };
+      return { filesWritten: fileCount, committed };
     } finally {
       this.progress?.end();
     }
@@ -451,7 +466,7 @@ export class BackupService {
    * Throws ConflictError if another device committed during our window (queue intact on throw).
    * Throws if LocalIndex is null — caller must ensure a Full has run first.
    */
-  async runIncremental(opts?: { exclusionsApplied?: string[] | null }): Promise<{ filesWritten: number }> {
+  async runIncremental(opts?: { exclusionsApplied?: string[] | null }): Promise<BackupRunResult> {
     const exclusionsApplied = opts?.exclusionsApplied ?? null;
 
     // "Starting inc backup" is logged AFTER we've confirmed there's actual
@@ -687,7 +702,7 @@ export class BackupService {
       // tooltip shows realistic numbers, then commitSnapshot advances per
       // batch via the same callback.
       this.progress?.setPhase('uploading', uniqueHashes(manifest).length);
-      await this.commitSnapshot({
+      const committed = await this.commitSnapshot({
         manifest,
         fileBytes: fileData,
         parallelism,
@@ -700,7 +715,7 @@ export class BackupService {
       const fileCount = Object.keys(manifest.files).length;
       this.logger.info(`inc backup done at ${hhmmssNow()}`);
       this.logger.info(`${fileCount} files written`);
-      return { filesWritten: fileCount };
+      return { filesWritten: fileCount, committed };
     } finally {
       this.progress?.end();
     }
@@ -721,6 +736,8 @@ export class BackupService {
    *   5. Write HEAD
    *   6. Update LocalIndex
    *   7. Advance queue cursor to queueCursorAdvanceTo
+   *
+   * Returns the committed entry and manifest for the manifest cache.
    */
   private async commitSnapshot(args: {
     manifest: SnapshotManifest;
@@ -729,7 +746,7 @@ export class BackupService {
     queueCursorAdvanceTo: string;
     /** Optional per-batch progress callback for the inc upload step. */
     onUploadBatchDone?: (delta: number) => void;
-  }): Promise<void> {
+  }): Promise<CommittedSnapshot> {
     const { manifest, fileBytes, parallelism, queueCursorAdvanceTo, onUploadBatchDone } = args;
 
     // --- Step 1: Upload new content blobs ---
@@ -748,14 +765,15 @@ export class BackupService {
     await this.dropbox.uploadJson(snapshotPath(manifest), manifest);
 
     // --- Step 4: Append to snapshot_index ---
-    await this.appendToIndexWithSelfHeal({
+    const entry: SnapshotIndexEntry = {
       id: manifest.id,
       type: manifest.type,
       parent_id: manifest.parent_id,
       created_at: manifest.created_at,
       device_id: manifest.device_id,
       blob_hashes: uniqueHashes(manifest),
-    });
+    };
+    const indexRebuilt = await this.appendToIndexWithSelfHeal(entry);
 
     // --- Step 5: Write HEAD ---
     const committedAt = this.now();
@@ -772,6 +790,7 @@ export class BackupService {
 
     // --- Step 7: Advance queue cursor (in-memory + disk via EventQueue) ---
     await this.eventQueue.commitWindow(queueCursorAdvanceTo);
+    return { entry, manifest, indexRebuilt };
   }
 
   /**
@@ -783,11 +802,12 @@ export class BackupService {
    * attempt re-reads the same bad bytes. When a rebuild hook is wired, we
    * rebuild the index from the authoritative manifests on Dropbox and retry
    * the append once. Without the hook (tests) the corruption propagates.
+   * Resolves true when the index was rebuilt.
    */
-  private async appendToIndexWithSelfHeal(entry: SnapshotIndexEntry): Promise<void> {
+  private async appendToIndexWithSelfHeal(entry: SnapshotIndexEntry): Promise<boolean> {
     try {
       await this.snapshotIndexStore.append(entry);
-      return;
+      return false;
     } catch (err) {
       const isIndexCorrupt =
         err instanceof CorruptionError && err.code === 'SNAPSHOT_INDEX_INVALID';
@@ -811,6 +831,7 @@ export class BackupService {
         await this.snapshotIndexStore.append(entry);
       }
       this.logger.info('snapshot_index_rebuilt_after_corruption', { snapshot_id: entry.id });
+      return true;
     }
   }
 

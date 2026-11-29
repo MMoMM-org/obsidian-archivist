@@ -1,0 +1,187 @@
+// ManifestCacheWiring — how plugin events reach the manifest cache (spec 003 T3.1).
+//
+// main.ts and the integration harness both go through these helpers, so the
+// storage location, the post-backup calls and the disconnect order are pinned
+// here without booting the plugin.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createManifestPersistence,
+  disconnectWithCacheClear,
+  runBackupWithCache,
+} from '../../src/services/ManifestCacheWiring';
+import { ManifestCache, type DropboxReader } from '../../src/services/ManifestCache';
+import type { BackupRunResult, CommittedSnapshot } from '../../src/services/BackupService';
+import type { SnapshotManifest } from '../../src/model/Manifest';
+import type { SnapshotIndexEntry } from '../../src/model/SnapshotIndex';
+import { createLogger } from '../../src/infra/Logger';
+import { FakeDataAdapter } from '../fixtures/fake-data-adapter';
+
+const PREFIX = 'test-vault';
+const PLUGIN_DIR = '.obsidian/plugins/archivist';
+const CACHE_DIR = `${PLUGIN_DIR}/manifest-cache`;
+const ID = '2026-04-20T03-00-full';
+
+function committedSnapshot(indexRebuilt = false): CommittedSnapshot {
+  const manifest: SnapshotManifest = {
+    schema_version: '1.0',
+    id: ID,
+    type: 'full',
+    parent_id: null,
+    device_id: 'd0',
+    created_at: '2026-04-20T03:00:00.000Z',
+    vault_name: 'v',
+    vault_prefix: PREFIX,
+    files: { 'a.md': { hash: 'h-a', size: 1, mtime: 0 } },
+    deleted: [],
+    renames: [],
+    exclusions_applied: null,
+  };
+  const entry: SnapshotIndexEntry = {
+    id: ID,
+    type: 'full',
+    parent_id: null,
+    created_at: manifest.created_at,
+    device_id: 'd0',
+    blob_hashes: ['h-a'],
+  };
+  return { entry, manifest, indexRebuilt };
+}
+
+function makeSink() {
+  return { applyCommittedSnapshot: vi.fn(), invalidateIndex: vi.fn() };
+}
+
+beforeEach(() => {
+  vi.stubGlobal('window', globalThis); // ManifestDiskStore's read deadline uses window.setTimeout
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('runBackupWithCache', () => {
+  it('applies a committed snapshot instead of dropping the index', async () => {
+    const cache = makeSink();
+    const committed = committedSnapshot();
+
+    const result = await runBackupWithCache(cache, async () => ({ filesWritten: 1, committed }));
+
+    expect(result.committed).toBe(committed);
+    expect(cache.applyCommittedSnapshot).toHaveBeenCalledWith(committed.entry, committed.manifest);
+    expect(cache.invalidateIndex).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the index when the commit rebuilt it', async () => {
+    const cache = makeSink();
+
+    await runBackupWithCache(cache, async () => ({ filesWritten: 1, committed: committedSnapshot(true) }));
+
+    expect(cache.invalidateIndex).toHaveBeenCalledTimes(1);
+    expect(cache.applyCommittedSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('touches nothing on a no-change run', async () => {
+    const cache = makeSink();
+
+    await runBackupWithCache(cache, async (): Promise<BackupRunResult> => ({ filesWritten: 0 }));
+
+    expect(cache.applyCommittedSnapshot).not.toHaveBeenCalled();
+    expect(cache.invalidateIndex).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the index and rethrows when the run fails (the append may have landed)', async () => {
+    const cache = makeSink();
+    const boom = new Error('HEAD upload failed');
+
+    await expect(runBackupWithCache(cache, async () => { throw boom; })).rejects.toBe(boom);
+
+    expect(cache.invalidateIndex).toHaveBeenCalledTimes(1);
+    expect(cache.applyCommittedSnapshot).not.toHaveBeenCalled();
+  });
+});
+
+describe('disconnectWithCacheClear', () => {
+  it('clears the cache only after the tokens are cleared', async () => {
+    const order: string[] = [];
+    const cache = { clearAll: vi.fn(async () => { order.push('cache'); return { failed: 0 }; }) };
+
+    const result = await disconnectWithCacheClear(async () => { order.push('tokens'); }, cache);
+
+    expect(order).toEqual(['tokens', 'cache']);
+    expect(result).toEqual({ failed: 0 });
+  });
+
+  it('keeps the cache when clearing the tokens fails', async () => {
+    const cache = { clearAll: vi.fn(async () => ({ failed: 0 })) };
+
+    await expect(disconnectWithCacheClear(async () => { throw new Error('EPERM'); }, cache)).rejects.toThrow('EPERM');
+
+    expect(cache.clearAll).not.toHaveBeenCalled();
+  });
+
+  it('reports a partial clear', async () => {
+    const cache = { clearAll: vi.fn(async () => ({ failed: 2 })) };
+
+    expect(await disconnectWithCacheClear(async () => undefined, cache)).toEqual({ failed: 2 });
+  });
+});
+
+describe('createManifestPersistence', () => {
+  function makePlugin(adapter: FakeDataAdapter, dir?: string) {
+    return {
+      manifest: { id: 'archivist', ...(dir ? { dir } : {}) },
+      app: { vault: { adapter, configDir: '.obsidian' } },
+      saveData: vi.fn(async () => undefined),
+      loadData: vi.fn(async () => null),
+    };
+  }
+
+  function makeReader(): DropboxReader {
+    const { entry, manifest } = committedSnapshot();
+    const downloadJson = async (path: string): Promise<unknown> =>
+      path.endsWith('snapshot_index.json')
+        ? { schema_version: '1.0', last_updated_at: 'x', snapshots: [entry] }
+        : structuredClone(manifest);
+    return { downloadJson: downloadJson as DropboxReader['downloadJson'] };
+  }
+
+  it('writes only under <pluginDir>/manifest-cache/ and never calls saveData', async () => {
+    const adapter = new FakeDataAdapter();
+    const writes = vi.spyOn(adapter, 'write');
+    const folders = vi.spyOn(adapter, 'mkdir');
+    const plugin = makePlugin(adapter);
+    const logger = createLogger(() => false);
+    const persistence = createManifestPersistence({ plugin, vaultPrefix: PREFIX, loadVaultId: async () => 'vid-1', logger });
+    const cache = new ManifestCache({ dropbox: makeReader(), vaultPrefix: PREFIX, logger, persistence });
+    const { entry, manifest } = committedSnapshot();
+
+    cache.applyCommittedSnapshot(entry, manifest);
+    await cache.loadManifest(ID);
+    await cache.whenIdle();
+
+    const written = writes.mock.calls.map(([p]) => p);
+    expect(written).toEqual(expect.arrayContaining([`${CACHE_DIR}/meta.json`, `${CACHE_DIR}/${ID}.json`]));
+    expect(written.every((p) => p.startsWith(`${CACHE_DIR}/`))).toBe(true);
+    expect(folders.mock.calls.every(([p]) => p === CACHE_DIR)).toBe(true);
+    expect(plugin.saveData).not.toHaveBeenCalled();
+  });
+
+  it('stamps the folder with the vault prefix and the current vault id', async () => {
+    const adapter = new FakeDataAdapter();
+    let vaultId: string | null = 'vid-1';
+    const persistence = createManifestPersistence({
+      plugin: makePlugin(adapter, '.obsidian/plugins/custom'),
+      vaultPrefix: PREFIX,
+      loadVaultId: async () => vaultId,
+      logger: createLogger(() => false),
+    });
+
+    expect(await persistence.getIdentity()).toEqual({ vaultPrefix: PREFIX, vaultId: 'vid-1' });
+    vaultId = 'vid-2'; // adoption: read fresh on every identity check
+    expect(await persistence.getIdentity()).toEqual({ vaultPrefix: PREFIX, vaultId: 'vid-2' });
+    await persistence.store.ensureIdentity(await persistence.getIdentity());
+    expect(adapter.peekFile('.obsidian/plugins/custom/manifest-cache/meta.json')).toBeDefined();
+  });
+});

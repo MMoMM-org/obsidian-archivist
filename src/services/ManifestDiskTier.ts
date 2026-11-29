@@ -70,6 +70,12 @@ export class ManifestDiskTier {
     if (store) this.track(store.write(id, json));
   }
 
+  /** Write once the identity check settled, so a first stamp cannot delete it; skipped unless `keep(outcome)`. */
+  writeChecked(id: string, json: string, keep: (outcome: 'kept' | 'reset') => boolean): void {
+    if (!this.store) return;
+    this.track(this.ready().then((outcome) => (outcome !== 'off' && keep(outcome) ? this.store?.write(id, json) : undefined)));
+  }
+
   remove(id: string): void {
     const store = this.store;
     if (store) this.track(store.remove(id));

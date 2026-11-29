@@ -1303,6 +1303,31 @@ describe('ManifestCache.applyCommittedSnapshot', () => {
     expect(h.adapter.peekFile(filePath(ID_INC))).toBe(JSON.stringify(committed.manifest));
     expect(await sourceOf(h.cache, ID_INC)).toBe('memory');
   });
+
+  it('on the first commit (no meta.json yet) the seed survives the identity stamp', async () => {
+    const h = setup({ snaps: [snap(ID_FULL), committed], persistence: true, stamp: false });
+
+    h.cache.applyCommittedSnapshot(committed.entry, committed.manifest);
+    await h.cache.whenIdle();
+
+    expect(h.adapter.peekFile(META_PATH)).toBe(stampOf(IDENTITY));
+    expect(h.adapter.peekFile(filePath(ID_INC))).toBe(JSON.stringify(committed.manifest));
+    expect(await sourceOf(h.cache, ID_INC)).toBe('memory');
+  });
+
+  it('a clear before the identity check settles keeps the seed off the disk', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)], persistence: true, stamp: false });
+    const readHold = h.adapter.hold('read'); // parks the meta.json read of the identity check
+
+    h.cache.applyCommittedSnapshot(committed.entry, committed.manifest);
+    await readHold.reached;
+    const cleared = h.cache.clearAll();
+    readHold.release();
+    await cleared;
+    await h.cache.whenIdle();
+
+    expect(await folderFiles(h.adapter)).toEqual([META_PATH]);
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -229,7 +229,7 @@ export class ManifestCache implements ManifestLoader {
     if (this.indexCache) this.appendEntry(this.indexCache, entry);
     else if (this.indexPromise) this.invalidateIndex();
     this.remember(entry.id, manifest);
-    this.persist(entry.id, manifest);
+    this.seedDisk(entry.id, manifest);
     this.deps.logger.debug('manifest_cache_committed', { id: entry.id });
   }
 
@@ -341,7 +341,7 @@ export class ManifestCache implements ManifestLoader {
     // A #164 mismatch or an unlisted id is still used for this load, but never cached.
     if (gen === this.generation && match.value) {
       this.remember(id, downloaded);
-      this.persist(id, downloaded);
+      this.disk.write(id, JSON.stringify(downloaded)); // fire-and-forget: the store logs failures by code
     }
     return this.loaded(id, downloaded, 'dropbox', t0, parseMs + match.ms);
   }
@@ -384,8 +384,16 @@ export class ManifestCache implements ManifestLoader {
     this.memory.set(id, manifest, manifestWeight(manifest));
   }
 
-  /** Fire-and-forget: the store logs write failures by code and never rejects. */
-  private persist(id: string, manifest: SnapshotManifest): void {
-    this.disk.write(id, JSON.stringify(manifest));
+  /**
+   * A commit can precede the first identity check (cold start, no meta.json), whose stamp would delete
+   * an early write: persist after it, unless another bump than its own reset intervened (ADR-10).
+   */
+  private seedDisk(id: string, manifest: SnapshotManifest): void {
+    const gen = this.generation;
+    this.disk.writeChecked(id, JSON.stringify(manifest), (outcome) => {
+      if (this.generation !== (outcome === 'reset' ? gen + 1 : gen)) return false;
+      if (outcome === 'reset') this.remember(id, manifest); // the reset dropped the seed from memory
+      return true;
+    });
   }
 }

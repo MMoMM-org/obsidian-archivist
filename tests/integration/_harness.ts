@@ -26,7 +26,7 @@ import { RetentionService } from '../../src/services/RetentionService';
 import { GCService } from '../../src/services/GCService';
 import { MaintenanceScheduler } from '../../src/services/MaintenanceScheduler';
 import { ManifestCache } from '../../src/services/ManifestCache';
-import { ManifestDiskStore } from '../../src/infra/ManifestDiskStore';
+import { createManifestPersistence, runBackupWithCache } from '../../src/services/ManifestCacheWiring';
 import type { FakeDataAdapter } from '../fixtures/fake-data-adapter';
 import { testSetTimeoutFn, testClearTimeoutFn } from '../fixtures/fsm-timers';
 import { RestoreService } from '../../src/services/RestoreService';
@@ -255,7 +255,11 @@ export interface FixtureConfig {
   };
   settings?: Partial<PluginSettings>;
   now?: () => number;
-  /** Gives the manifest cache a disk tier in MANIFEST_CACHE_DIR on this adapter (one per fixture). */
+  /**
+   * Gives the manifest cache a disk tier in MANIFEST_CACHE_DIR on this adapter,
+   * built like main.ts does (createManifestPersistence). Pass a fresh adapter
+   * per fixture; reuse one only to simulate a restart on the same device.
+   */
   manifestDisk?: FakeDataAdapter;
 }
 
@@ -359,6 +363,9 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     deviceId: 'test-device',
   });
 
+  // Late-bound like main.ts: the cache is built after the services that invalidate it.
+  const cacheInvalidator: { invalidate: (() => void) | null } = { invalidate: null };
+
   const retentionService = new RetentionService({
     dropbox: mockDropbox as unknown as Parameters<typeof RetentionService>[0]['dropbox'],
     pluginStore: pluginStore as unknown as Parameters<typeof RetentionService>[0]['pluginStore'],
@@ -368,6 +375,7 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     triggerGcSweep: () => {
       void gcService.sweep().catch(() => {});
     },
+    invalidateManifestCache: () => cacheInvalidator.invalidate?.(),
   });
 
   const maintenanceScheduler = new MaintenanceScheduler({
@@ -385,12 +393,15 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     vaultPrefix,
     logger,
     persistence: config.manifestDisk
-      ? {
-        store: new ManifestDiskStore({ adapter: config.manifestDisk, dir: MANIFEST_CACHE_DIR, logger }),
-        getIdentity: async () => ({ vaultPrefix, vaultId: null }),
-      }
+      ? createManifestPersistence({
+        plugin: pluginFolderOn(config.manifestDisk),
+        vaultPrefix,
+        loadVaultId: async () => null,
+        logger,
+      })
       : undefined,
   });
+  cacheInvalidator.invalidate = () => manifestCache.invalidateIndex();
 
   const restoreService = new RestoreService({
     loader: manifestCache,
@@ -496,17 +507,15 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     },
 
     async triggerFull() {
-      await backupService.runFull();
+      await runBackupWithCache(manifestCache, () => backupService.runFull());
       const now = Date.now();
       lastCommit.full = now;
       lastCommit.inc = null;
-      manifestCache.invalidateIndex();
     },
 
     async triggerInc() {
-      await backupService.runIncremental();
+      await runBackupWithCache(manifestCache, () => backupService.runIncremental());
       lastCommit.inc = Date.now();
-      manifestCache.invalidateIndex();
     },
 
     paths,
@@ -516,6 +525,14 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** The plugin slice createManifestPersistence reads; resolves to MANIFEST_CACHE_DIR. */
+function pluginFolderOn(adapter: FakeDataAdapter): Pick<Plugin, 'app' | 'manifest'> {
+  return {
+    app: { vault: { adapter, configDir: '.obsidian' } },
+    manifest: { id: 'archivist' },
+  } as unknown as Pick<Plugin, 'app' | 'manifest'>;
+}
 
 function emptyIndex(): LocalIndex {
   return {
