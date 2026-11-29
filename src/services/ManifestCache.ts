@@ -1,13 +1,20 @@
-// ManifestCache — in-memory cache over snapshot_index.json + per-id manifest
-// downloads (T8.4 / PERF-C3).
+// ManifestCache — the read-through cache over snapshot_index.json and the
+// per-id snapshot manifests (T8.4 / PERF-C3, spec 003).
 //
 // Invariants:
-//   - First use downloads snapshot_index.json (1 request) and populates the
-//     index cache.
-//   - Per-id manifests are lazy — only downloaded on demand, then cached.
-//   - invalidate() clears both caches. Called after a local commitSnapshot
-//     so the next query sees the new manifest + index entry.
-//   - The cache is process-local, not persisted. A plugin restart reloads.
+//   - First use downloads snapshot_index.json (1 request) and keeps it, plus
+//     a `byId` map of its entries, in memory.
+//   - A manifest is served from the first tier that holds a copy matching its
+//     index entry: memory (weighted LRU), then the per-device disk folder
+//     (optional `persistence`), then Dropbox. Every tier is validated against
+//     the entry (ADR-3); an id with no entry never touches the disk (ADR-8).
+//   - Concurrent loads of one id share a single in-flight promise. Its map
+//     entry is removed only while it is still the registered promise.
+//   - Each load captures the cache generation at start; if a clear happened
+//     meanwhile, its result is returned but neither remembered nor persisted
+//     (ADR-10).
+//   - Logs carry ids, sources, counts and error codes only — never paths,
+//     error messages or manifest content.
 //
 // Satisfies the RestoreService.ManifestLoader contract so RestoreService can
 // be wired either to a fixture loader (tests) or to a cache (production).
@@ -15,11 +22,14 @@
 import { PathError } from '../model/Errors';
 import type { SnapshotManifest } from '../model/Manifest';
 import { parseSnapshotManifest } from '../model/Manifest';
-import type { SnapshotIndex } from '../model/SnapshotIndex';
+import type { SnapshotIndex, SnapshotIndexEntry } from '../model/SnapshotIndex';
 import { parseSnapshotIndex } from '../model/SnapshotIndex';
 import type { Logger } from '../infra/Logger';
+import type { CacheIdentity, ManifestDiskStore } from '../infra/ManifestDiskStore';
+import { errCode } from '../util/errCode';
 import { snapshotPath, snapshotIndexPath } from '../util/paths';
 import type { ManifestLoader } from './RestoreService';
+import { WeightedLru } from './WeightedLru';
 
 export interface DropboxReader {
   downloadJson<T>(path: string, opts?: { isManifestEndpoint?: boolean }): Promise<T>;
@@ -29,110 +39,93 @@ export interface ManifestCacheDeps {
   dropbox: DropboxReader;
   vaultPrefix: string;
   logger: Logger;
+  /** Absent → memory-only (existing tests, harness without disk). */
+  persistence?: {
+    store: ManifestDiskStore;
+    /** vault_prefix + current vault_id */
+    getIdentity: () => Promise<CacheIdentity>;
+  };
+  /** Memory-tier budget in weight units (1 + file count per manifest). */
+  memoryBudgetWeight?: number;
+}
+
+export type ManifestSource = 'memory' | 'disk' | 'dropbox';
+
+interface SourcedManifest {
+  manifest: SnapshotManifest;
+  source: ManifestSource;
+}
+
+interface LoadedIndex {
+  index: SnapshotIndex;
+  byId: Map<string, SnapshotIndexEntry>;
 }
 
 /**
- * Per-id manifest cache cap. A FULL manifest of a 10k-file vault is
- * around a megabyte of in-memory entries; without a cap, a power user
- * browsing many historical snapshots over a single Obsidian session
- * would accumulate all of them indefinitely. 50 covers comfortable
- * scrolling around a working set without unbounded growth.
+ * ~3× the working set of the measured vault (264 snapshots, ~50,000 units),
+ * roughly 45 MB at ~300 B per file entry (ADR-6).
  */
-const MANIFEST_CACHE_MAX_ENTRIES = 50;
+const DEFAULT_MEMORY_BUDGET_WEIGHT = 150_000;
+
+function manifestWeight(m: SnapshotManifest): number {
+  return 1 + Object.keys(m.files).length;
+}
+
+/** A local copy as a manifest, or null when it is not JSON or fails the schema. */
+function parseLocalCopy(text: string): SnapshotManifest | null {
+  try {
+    return parseSnapshotManifest(JSON.parse(text));
+  } catch {
+    return null; // the parse error can quote vault paths: never surface it
+  }
+}
+
+/**
+ * True when `m` is the manifest `e` describes. The index stores
+ * `blob_hashes = uniqueHashes(manifest)` (BackupService), so the file-hash
+ * set must equal it exactly: a swapped hash would restore a different blob.
+ */
+export function matchesEntry(m: SnapshotManifest, e: SnapshotIndexEntry, prefix: string): boolean {
+  if (m.id !== e.id || m.type !== e.type || m.parent_id !== e.parent_id) return false;
+  if (m.created_at !== e.created_at || m.device_id !== e.device_id || m.vault_prefix !== prefix) return false;
+  const hashes = new Set(Object.values(m.files).map((f) => f.hash));
+  return hashes.size === e.blob_hashes.length && e.blob_hashes.every((h) => hashes.has(h));
+}
 
 export class ManifestCache implements ManifestLoader {
-  private indexCache: SnapshotIndex | null = null;
-  /**
-   * LRU keyed by snapshot id. Map preserves insertion order, so the
-   * oldest entry is the first key — re-insertion on every hit promotes
-   * to the most-recent end, and the cap eviction takes the head.
-   */
-  private readonly manifestById = new Map<string, SnapshotManifest>();
-  private hits = 0;
-  private misses = 0;
+  private indexCache: LoadedIndex | null = null;
+  private indexPromise: Promise<LoadedIndex> | null = null;
+  private readonly budget: number;
+  private readonly memory: WeightedLru<SnapshotManifest>;
+  private readonly inFlight = new Map<string, Promise<SourcedManifest>>();
+  /** Bumped by every clear; loads compare it with the value they started with (ADR-10). */
+  private generation = 0;
+  private readonly counts = { fromMemory: 0, fromDisk: 0, fromDropbox: 0, rejected: 0, started: 0 };
 
-  constructor(private readonly deps: ManifestCacheDeps) {}
+  constructor(private readonly deps: ManifestCacheDeps) {
+    this.budget = deps.memoryBudgetWeight ?? DEFAULT_MEMORY_BUDGET_WEIGHT;
+    this.memory = new WeightedLru(this.budget);
+  }
 
   /**
    * Ensure the snapshot-index is loaded. Idempotent — concurrent callers
    * share a single in-flight download via the promise latch pattern.
    */
-  private indexPromise: Promise<SnapshotIndex> | null = null;
-
   async ensureIndexLoaded(): Promise<SnapshotIndex> {
-    if (this.indexCache) return this.indexCache;
-    if (this.indexPromise) return this.indexPromise;
-    this.indexPromise = (async (): Promise<SnapshotIndex> => {
-      const t0 = Date.now();
-      const raw = await this.deps.dropbox.downloadJson(snapshotIndexPath(this.deps.vaultPrefix));
-      const t1 = Date.now();
-      const parsed = parseSnapshotIndex(raw);
-      this.indexCache = parsed;
-      this.deps.logger.debug('snapshot_index_loaded', {
-        snapshot_count: parsed.snapshots.length,
-        blob_hash_count: parsed.snapshots.reduce((n, s) => n + s.blob_hashes.length, 0),
-        download_ms: t1 - t0,
-        parse_ms: Date.now() - t1,
-      });
-      return parsed;
-    })();
-    this.indexPromise.catch(() => {
-      this.indexPromise = null;
-    });
-    try {
-      return await this.indexPromise;
-    } finally {
-      // Success or failure, drop the latch so a later caller can retry.
-      if (this.indexCache === null) this.indexPromise = null;
-    }
+    return (await this.loadIndex()).index;
   }
 
-  /** Lazy manifest load with per-id LRU memoisation (cap MANIFEST_CACHE_MAX_ENTRIES). */
+  /** Tiered load; see loadManifestWithSource. */
   async loadManifest(id: string): Promise<SnapshotManifest> {
-    const cached = this.manifestById.get(id);
-    if (cached) {
-      // LRU touch: re-insert so this id is the most-recently-used.
-      this.manifestById.delete(id);
-      this.manifestById.set(id, cached);
-      this.hits += 1;
-      this.deps.logger.debug('manifest_loaded', { id, cache: 'hit' });
-      return cached;
-    }
+    return (await this.loadManifestWithSource(id)).manifest;
+  }
 
-    this.misses += 1;
-    await this.ensureIndexLoaded();
-    const t0 = Date.now();
-    const raw = await this.deps.dropbox.downloadJson(
-      snapshotPath({ vault_prefix: this.deps.vaultPrefix, id }),
-      { isManifestEndpoint: true },
-    );
-    let parsed: SnapshotManifest;
-    try {
-      parsed = parseSnapshotManifest(raw);
-    } catch (err) {
-      throw new PathError(
-        'MANIFEST_PARSE_FAILED',
-        `Failed to parse manifest ${id}: ${err instanceof Error ? err.message : String(err)}`,
-        false,
-        err,
-      );
-    }
-    this.deps.logger.debug('manifest_loaded', {
-      id,
-      cache: 'miss',
-      type: parsed.type,
-      file_count: Object.keys(parsed.files).length,
-      ms: Date.now() - t0,
-    });
-    this.manifestById.set(id, parsed);
-    if (this.manifestById.size > MANIFEST_CACHE_MAX_ENTRIES) {
-      // Evict the oldest entry (Map iteration order is insertion order).
-      for (const oldestKey of this.manifestById.keys()) {
-        this.manifestById.delete(oldestKey);
-        break;
-      }
-    }
-    return parsed;
+  /** `entry` pins the index entry the caller already holds (HistoryLoader); otherwise it comes from the current index. */
+  async loadManifestWithSource(id: string, entry?: SnapshotIndexEntry): Promise<SourcedManifest> {
+    const resolved = entry ?? (await this.loadIndex()).byId.get(id) ?? null;
+    const hit = this.memoryHit(id, resolved);
+    if (hit) return hit;
+    return this.inFlight.get(id) ?? this.startLoad(id, resolved);
   }
 
   /**
@@ -141,14 +134,13 @@ export class ManifestCache implements ManifestLoader {
    * manifest is skipped so one bad snapshot does not hide the others.
    *
    * Logs one diagnostic summary so the cost of opening a long history is
-   * measurable (#134): with more snapshots than the cache holds, every open
-   * downloads most manifests again. Hit/miss counts are deltas of the shared
-   * counters, so a concurrent load elsewhere can blur them slightly.
+   * measurable (#134). Hit/miss counts are deltas of the shared counters, so
+   * a concurrent load elsewhere can blur them slightly.
    */
   async loadManifestsForHistory(ids: readonly string[]): Promise<SnapshotManifest[]> {
     const t0 = Date.now();
-    const hits0 = this.hits;
-    const misses0 = this.misses;
+    const hits0 = this.counts.fromMemory;
+    const misses0 = this.counts.started;
     const settled = await Promise.allSettled(ids.map((id) => this.loadManifest(id)));
     const manifests: SnapshotManifest[] = [];
     for (const result of settled) {
@@ -158,9 +150,9 @@ export class ManifestCache implements ManifestLoader {
       snapshot_count: ids.length,
       loaded: manifests.length,
       failed: ids.length - manifests.length,
-      cache_hits: this.hits - hits0,
-      cache_misses: this.misses - misses0,
-      cache_max: MANIFEST_CACHE_MAX_ENTRIES,
+      cache_hits: this.counts.fromMemory - hits0,
+      cache_misses: this.counts.started - misses0,
+      cache_max: this.budget,
       ms: Date.now() - t0,
     });
     return manifests;
@@ -169,10 +161,10 @@ export class ManifestCache implements ManifestLoader {
   /** Cache counters for the diagnostics command (#143). Counts since plugin load. */
   getStats(): { cached: number; max: number; hits: number; misses: number } {
     return {
-      cached: this.manifestById.size,
-      max: MANIFEST_CACHE_MAX_ENTRIES,
-      hits: this.hits,
-      misses: this.misses,
+      cached: this.memory.size,
+      max: this.budget,
+      hits: this.counts.fromMemory,
+      misses: this.counts.started,
     };
   }
 
@@ -185,13 +177,167 @@ export class ManifestCache implements ManifestLoader {
   }
 
   /**
-   * Clear both the index and the per-id manifest cache. Called after a
-   * local commitSnapshot so the next query sees the new manifest + index.
+   * Clear both the index and the in-memory manifests. Called after a local
+   * commitSnapshot so the next query sees the new manifest + index.
+   * Disk copies stay: they are re-validated against the next index.
    */
   invalidate(): void {
+    this.generation += 1;
     this.indexCache = null;
     this.indexPromise = null;
-    this.manifestById.clear();
+    this.memory.clear();
     this.deps.logger.debug('manifest_cache_invalidated', {});
+  }
+
+  /**
+   * Drop index, memory, in-flight references and disk copies. Running loads
+   * still settle for their callers but neither remember nor persist (ADR-10).
+   * Resolves with the number of disk files that could not be removed.
+   */
+  async clearAll(): Promise<{ failed: number }> {
+    this.generation += 1;
+    this.indexCache = null;
+    this.indexPromise = null;
+    this.memory.clear();
+    this.inFlight.clear();
+    const { count, code } = await this.clearDisk();
+    this.deps.logger.debug('manifest_cache_cleared', code === undefined ? { failed: count } : { failed: count, code });
+    return { failed: count };
+  }
+
+  // ---- Internals -------------------------------------------------------------
+
+  private loadIndex(): Promise<LoadedIndex> {
+    if (this.indexCache) return Promise.resolve(this.indexCache);
+    if (this.indexPromise) return this.indexPromise;
+    const pending = this.downloadIndex();
+    this.indexPromise = pending;
+    const release = (): void => {
+      // Success or failure, drop the latch so a later caller can retry.
+      if (this.indexPromise === pending) this.indexPromise = null;
+    };
+    void pending.then(release, release);
+    return pending;
+  }
+
+  private async downloadIndex(): Promise<LoadedIndex> {
+    const t0 = Date.now();
+    const raw = await this.deps.dropbox.downloadJson(snapshotIndexPath(this.deps.vaultPrefix));
+    const t1 = Date.now();
+    const index = parseSnapshotIndex(raw);
+    const loaded: LoadedIndex = { index, byId: new Map(index.snapshots.map((s) => [s.id, s])) };
+    this.indexCache = loaded;
+    this.deps.logger.debug('snapshot_index_loaded', {
+      snapshot_count: index.snapshots.length,
+      blob_hash_count: index.snapshots.reduce((n, s) => n + s.blob_hashes.length, 0),
+      download_ms: t1 - t0,
+      parse_ms: Date.now() - t1,
+    });
+    return loaded;
+  }
+
+  /** Memory hits are validated against the entry exactly like disk copies (ADR-3). */
+  private memoryHit(id: string, entry: SnapshotIndexEntry | null): SourcedManifest | null {
+    if (!entry) return null;
+    const manifest = this.memory.get(id);
+    if (!manifest || !matchesEntry(manifest, entry, this.deps.vaultPrefix)) return null;
+    this.counts.fromMemory += 1;
+    this.deps.logger.debug('manifest_loaded', { id, source: 'memory' });
+    return { manifest, source: 'memory' };
+  }
+
+  private startLoad(id: string, entry: SnapshotIndexEntry | null): Promise<SourcedManifest> {
+    this.counts.started += 1;
+    const pending = this.loadFromDiskOrDropbox(id, entry, this.generation);
+    this.inFlight.set(id, pending);
+    const release = (): void => {
+      if (this.inFlight.get(id) === pending) this.inFlight.delete(id);
+    };
+    void pending.then(release, release);
+    return pending;
+  }
+
+  private async loadFromDiskOrDropbox(id: string, entry: SnapshotIndexEntry | null, gen: number): Promise<SourcedManifest> {
+    const t0 = Date.now();
+    const local = entry ? await this.readLocal(id, entry, gen) : null;
+    if (local) return this.loaded(id, local, 'disk', t0);
+    const downloaded = await this.download(id);
+    this.counts.fromDropbox += 1;
+    if (gen === this.generation) {
+      this.remember(id, downloaded);
+      // A #164 mismatch is still used for this load, but never persisted.
+      if (entry && matchesEntry(downloaded, entry, this.deps.vaultPrefix)) this.persist(id, downloaded);
+    }
+    return this.loaded(id, downloaded, 'dropbox', t0);
+  }
+
+  /** The disk copy of `id` when it matches `entry`; a bad copy is counted, logged by reason and removed. */
+  private async readLocal(id: string, entry: SnapshotIndexEntry, gen: number): Promise<SnapshotManifest | null> {
+    const store = this.diskStore();
+    if (!store) return null;
+    const text = await store.read(id);
+    if (text === null) return null;
+    const local = parseLocalCopy(text);
+    if (local && matchesEntry(local, entry, this.deps.vaultPrefix)) {
+      if (gen === this.generation) this.remember(id, local);
+      this.counts.fromDisk += 1;
+      return local;
+    }
+    this.counts.rejected += 1;
+    this.deps.logger.debug('manifest_cache_rejected', { id, reason: local ? 'mismatch' : 'corrupt' });
+    void store.remove(id); // queued, so it runs before the re-write of the download
+    return null;
+  }
+
+  private async download(id: string): Promise<SnapshotManifest> {
+    const raw = await this.deps.dropbox.downloadJson(
+      snapshotPath({ vault_prefix: this.deps.vaultPrefix, id }),
+      { isManifestEndpoint: true },
+    );
+    try {
+      return parseSnapshotManifest(raw);
+    } catch (err) {
+      throw new PathError(
+        'MANIFEST_PARSE_FAILED',
+        `Failed to parse manifest ${id}: ${err instanceof Error ? err.message : String(err)}`,
+        false,
+        err,
+      );
+    }
+  }
+
+  private loaded(id: string, manifest: SnapshotManifest, source: ManifestSource, t0: number): SourcedManifest {
+    this.deps.logger.debug('manifest_loaded', {
+      id,
+      source,
+      type: manifest.type,
+      file_count: Object.keys(manifest.files).length,
+      ms: Date.now() - t0,
+    });
+    return { manifest, source };
+  }
+
+  private remember(id: string, manifest: SnapshotManifest): void {
+    this.memory.set(id, manifest, manifestWeight(manifest));
+  }
+
+  /** Fire-and-forget: the store logs write failures by code and never rejects. */
+  private persist(id: string, manifest: SnapshotManifest): void {
+    void this.diskStore()?.write(id, JSON.stringify(manifest));
+  }
+
+  /** The disk tier, or null when none is configured. */
+  private diskStore(): ManifestDiskStore | null {
+    return this.deps.persistence?.store ?? null;
+  }
+
+  private async clearDisk(): Promise<{ count: number; code?: string }> {
+    const persistence = this.deps.persistence;
+    if (!persistence) return { count: 0 };
+    try {
+      return { count: (await persistence.store.clear(await persistence.getIdentity())).failed };
+    } catch (err) {
+      return { count: 1, code: errCode(err) }; // how many files remain is unknown
+    }
   }
 }
