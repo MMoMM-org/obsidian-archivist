@@ -1,3 +1,9 @@
+## [0.14.6](https://github.com/MMoMM-org/obsidian-archivist/compare/0.14.5...0.14.6) (2026-11-29)
+
+### Performance Improvements
+
+* **restore:** restore directory files four at a time ([#136](https://github.com/MMoMM-org/obsidian-archivist/issues/136)) ([#159](https://github.com/MMoMM-org/obsidian-archivist/issues/159)) ([87008ad](https://github.com/MMoMM-org/obsidian-archivist/commit/87008adf22137e0dfce7cfe32b2da5c811142197))
+
 ## [0.14.5](https://github.com/MMoMM-org/obsidian-archivist/compare/0.14.4...0.14.5) (2026-11-28)
 
 ### Performance Improvements
