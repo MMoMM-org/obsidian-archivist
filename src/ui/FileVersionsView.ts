@@ -12,14 +12,12 @@
 //   - Selection captured BEFORE every await; if the user clicks another
 //     version mid-fetch, the in-flight handler bails on resume.
 //
-// The view loads its own snapshot chain via Promise.allSettled so a single
-// missing/corrupt manifest does not prevent any other version from
-// rendering — a deliberate ROB tolerance, paralleling RestoreService's
-// rename-collision skip-and-warn behaviour.
+// Versions stream in through HistoryLoader (spec 003): rows are only ever
+// appended, so selection, focus and scroll survive each batch. A manifest
+// that fails is counted and named in a partial note, never fatal.
 
 import { ItemView, MarkdownRenderChild, type WorkspaceLeaf, type App } from 'obsidian';
-import type { SnapshotManifest } from '../model/Manifest';
-import type { SnapshotIndexEntry, SnapshotTier } from '../model/SnapshotIndex';
+import type { SnapshotTier } from '../model/SnapshotIndex';
 import type { TierLookup } from '../services/retention/evaluator';
 import type { HistoryLoader } from '../services/HistoryLoader';
 import type { VersionEntry } from '../services/RestoreService';
@@ -36,6 +34,7 @@ import { S } from './strings';
 import { formatSnapshotTimestamp } from './format';
 import { renderLoading, type ScheduleFn } from './loadingState';
 import { RowSelection } from './rowSelection';
+import { createHistoryProgress, type HistoryProgress } from './historyProgress';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -55,12 +54,6 @@ export interface FileVersionsViewState {
 
 export interface FileVersionsRestoreServiceSubset {
   fetchContent(snapshotId: string, path: string): Promise<Uint8Array>;
-  listVersionsForPath(currentPath: string, manifests: SnapshotManifest[]): VersionEntry[];
-}
-
-export interface FileVersionsManifestCacheSubset {
-  listSnapshotsNewestFirst(): Promise<SnapshotIndexEntry[]>;
-  loadManifestsForHistory(ids: readonly string[]): Promise<SnapshotManifest[]>;
 }
 
 export interface FileVersionsRestoreOpsSubset {
@@ -70,9 +63,8 @@ export interface FileVersionsRestoreOpsSubset {
 
 export interface FileVersionsViewDeps {
   restoreService: FileVersionsRestoreServiceSubset;
-  manifestCache: FileVersionsManifestCacheSubset;
-  /** The plugin-wide loader shared with Show history; the progressive load (T3.2, #134) reads it. */
-  historyLoader?: Pick<HistoryLoader, 'load'>;
+  /** The plugin-wide loader shared with Show history; streams the versions (#134). */
+  historyLoader: Pick<HistoryLoader, 'load'>;
   restoreOperations: FileVersionsRestoreOpsSubset;
   noticeCenter: PreviewAdvisoryNoticeCenter;
   /** Returns true when the given vault-relative path exists in the live vault. */
@@ -123,10 +115,15 @@ export class FileVersionsView extends ItemView {
    * View still holds Component refs in its child list otherwise.
    */
   private _activeRenderChild: MarkdownRenderChild | null = null;
+  /** The running history load and its progress throttle; replaced per path. */
+  private loadAbort: AbortController | null = null;
+  private progress: HistoryProgress | null = null;
 
   // Column shells
   private fileColEl!: HTMLElement;
   private snapshotsListEl!: HTMLElement;
+  /** Progress line and partial note: a live region outside the listbox. */
+  private statusEl!: HTMLElement;
   private previewColEl!: HTMLElement;
 
   private _closed = false;
@@ -182,6 +179,10 @@ export class FileVersionsView extends ItemView {
       text: S.FILE_VERSIONS_COL_SNAPSHOTS,
       attr: { id: 'archivist-fv-snapshots-label' },
     });
+    this.statusEl = snapshotsCol.createDiv({
+      cls: 'archivist-fv-progress',
+      attr: { role: 'status', 'aria-live': 'polite' },
+    });
     this.snapshotsListEl = snapshotsCol.createDiv({
       cls: 'archivist-fv-snapshots-list',
       attr: {
@@ -226,6 +227,8 @@ export class FileVersionsView extends ItemView {
 
   onClose(): Promise<void> {
     this._closed = true;
+    this.loadAbort?.abort();
+    this.progress?.stop();
     this._unloadActiveRenderChild();
     this.contentEl.empty();
     return Promise.resolve();
@@ -238,65 +241,75 @@ export class FileVersionsView extends ItemView {
   private async _renderForCurrentPath(): Promise<void> {
     const path = this.currentPath;
     if (!path) return;
-
     this._renderFileInfo(path);
-
-    this.snapshotsListEl.empty();
-    renderLoading(this.snapshotsListEl, S.FILE_VERSIONS_LOADING, this.deps.schedule);
-
-    const entries = await this._loadVersionEntries(path);
-    if (entries === null) return;
-
-    this.versions = entries;
-    this._renderVersionsList();
-
-    // Auto-select the newest version so the user lands on a usable state
-    // instead of an empty preview pane. Skip when no versions exist —
-    // _renderVersionsList already shows the empty placeholder there.
-    if (entries.length > 0) {
-      void this._selectVersion(entries[0]);
-    } else {
-      this._renderPreviewEmpty();
+    const signal = this._startLoad();
+    const progress = this.progress;
+    try {
+      const result = await this.deps.historyLoader.load(path, {
+        onSnapshots: (snapshots) => {
+          this.tierByID = this.deps.tiersFor?.(snapshots) ?? new Map();
+        },
+        onVersions: (batch) => this._appendVersions(batch),
+        onProgress: (checked, total) => progress?.update(checked, total),
+      }, signal);
+      if (!result.aborted && !signal.aborted) this._finishLoad(result.failed);
+    } catch (err) {
+      // Only an index failure rejects; per-manifest failures are counted.
+      if (signal.aborted) return;
+      this._endLoading();
+      this._renderSnapshotsError(err);
     }
   }
 
-  /**
-   * Load the version list for `path`. Returns null when the view closed or
-   * switched paths meanwhile, or when loading failed; the error state is
-   * already rendered in that case.
-   */
-  private async _loadVersionEntries(path: string): Promise<VersionEntry[] | null> {
-    const stale = (): boolean => this._closed || this.currentPath !== path;
+  /** Abort the previous load and reset the list to its loading state. */
+  private _startLoad(): AbortSignal {
+    this.loadAbort?.abort();
+    this.progress?.stop();
+    this.loadAbort = new AbortController();
+    this.versions = [];
+    this.selectedSnapshotId = null;
+    this.rowSelection.clearRows();
+    this.rowSelection.select(null);
+    this.snapshotsListEl.empty();
+    this.snapshotsListEl.setAttribute('aria-busy', 'true');
+    this.statusEl.empty();
+    // Shown until the index total is known; the first count replaces it.
+    renderLoading(this.statusEl, S.FILE_VERSIONS_LOADING, this.deps.schedule);
+    this.progress = createHistoryProgress((checked, total) => {
+      this.statusEl.empty();
+      this.statusEl.createEl('p', { text: S.FILE_VERSIONS_PROGRESS(checked, total), cls: 'archivist-loading' });
+    });
+    return this.loadAbort.signal;
+  }
 
-    let snapshots: SnapshotIndexEntry[];
-    try {
-      snapshots = await this.deps.manifestCache.listSnapshotsNewestFirst();
-    } catch (err) {
-      if (this._closed) return null;
-      this._renderSnapshotsError(err);
-      return null;
+  /** Add delivered versions below the existing rows; auto-select the very first one once. */
+  private _appendVersions(batch: VersionEntry[]): void {
+    const isFirst = this.versions.length === 0;
+    const listHadFocus = this.snapshotsListEl.contains(activeDocument.activeElement);
+    const rows = batch.map((entry) => this._renderVersionRow(entry));
+    this.versions.push(...batch);
+    if (!isFirst || batch.length === 0) return;
+    void this._selectVersion(batch[0]);
+    // Never pull focus from elsewhere; only follow it when the user is already in the list.
+    if (listHadFocus) rows[0].focus();
+  }
+
+  /** Loading finished: drop the progress line, then show the partial note or empty state. */
+  private _finishLoad(failed: number): void {
+    this._endLoading();
+    if (failed > 0) {
+      this.statusEl.createEl('p', { text: S.FILE_VERSIONS_PARTIAL(failed), cls: 'archivist-loading' });
     }
-    if (stale()) return null;
+    if (this.versions.length > 0) return;
+    this.snapshotsListEl.createEl('p', { text: S.FILE_VERSIONS_EMPTY, cls: 'archivist-loading' });
+    this._renderPreviewEmpty();
+  }
 
-    this.tierByID = this.deps.tiersFor?.(snapshots) ?? new Map();
-
-    // One missing or corrupt manifest must NOT take down the whole view:
-    // loadManifestsForHistory skips failures, so the user still sees the
-    // remaining versions instead of an empty error state.
-    const manifests = await this.deps.manifestCache.loadManifestsForHistory(
-      snapshots.map((s) => s.id),
-    );
-    if (stale()) return null;
-
-    let entries: VersionEntry[];
-    try {
-      entries = this.deps.restoreService.listVersionsForPath(path, manifests);
-    } catch (err) {
-      if (stale()) return null;
-      this._renderSnapshotsError(err);
-      return null;
-    }
-    return stale() ? null : entries;
+  private _endLoading(): void {
+    this.progress?.stop();
+    this.progress = null;
+    this.snapshotsListEl.setAttribute('aria-busy', 'false');
+    this.statusEl.empty();
   }
 
   private _renderFileInfo(path: string): void {
@@ -320,37 +333,6 @@ export class FileVersionsView extends ItemView {
         cls: 'archivist-fv-file-live',
       });
     }
-  }
-
-  private _renderVersionsList(): void {
-    this.snapshotsListEl.empty();
-    this.rowSelection.clearRows();
-    if (this.versions.length === 0) {
-      this.snapshotsListEl.createEl('p', {
-        text: S.FILE_VERSIONS_EMPTY,
-        cls: 'archivist-loading',
-      });
-      return;
-    }
-
-    const rows: HTMLElement[] = [];
-    for (const entry of this.versions) {
-      const row = this._renderVersionRow(entry);
-      rows.push(row);
-    }
-    // Local arrow-key navigation (mirrors BackupBrowserView's wireArrowNav).
-    rows.forEach((row, i) => {
-      row.addEventListener('keydown', (e: KeyboardEvent) => {
-        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-        // Swallow the arrow even at either end of the list, so the browser
-        // does not scroll the column instead of moving the selection.
-        e.preventDefault();
-        const next = e.key === 'ArrowDown' ? i + 1 : i - 1;
-        if (next < 0 || next >= rows.length) return;
-        rows[next].focus();
-        void this._selectVersion(this.versions[next]);
-      });
-    });
   }
 
   private _renderVersionRow(entry: VersionEntry): HTMLElement {
@@ -385,12 +367,26 @@ export class FileVersionsView extends ItemView {
       void this._selectVersion(entry);
     });
     row.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === ' ') {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        // Swallow the arrow even at either end of the list, so the browser
+        // does not scroll the column instead of moving the selection.
+        e.preventDefault();
+        this._moveSelection(entry, e.key === 'ArrowDown' ? 1 : -1);
+      } else if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         void this._selectVersion(entry);
       }
     });
     return row;
+  }
+
+  /** The neighbour is looked up at key time, so rows appended later are reachable. */
+  private _moveSelection(from: VersionEntry, step: 1 | -1): void {
+    const next = this.versions.indexOf(from) + step;
+    const rows = this.snapshotsListEl.querySelectorAll<HTMLElement>('.archivist-fv-snapshot-row');
+    if (next < 0 || next >= rows.length) return;
+    rows[next].focus();
+    void this._selectVersion(this.versions[next]);
   }
 
   // -------------------------------------------------------------------------

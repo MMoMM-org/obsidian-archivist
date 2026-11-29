@@ -880,6 +880,11 @@ export interface MockEl {
   dispatchEvent(e: { key: string; preventDefault: () => void; type: string }): void;
   focus(): void;
   _focusCalled: boolean;
+  /** True when `other` is this element or one of its descendants (mirrors Node.contains). */
+  contains(other: unknown): boolean;
+  /** Recorded on every assignment in `_scrollTopWrites`, so tests can prove nothing scrolled. */
+  scrollTop: number;
+  _scrollTopWrites: number[];
   /**
    * Minimal selector engine — supports `.class`, `tag`, and the
    * descendant-then-tag combo `.class tag` used by views to find
@@ -965,6 +970,16 @@ export function makeMockEl(tag: string): MockEl {
     },
     focus() {
       el._focusCalled = true;
+    },
+    contains(other) {
+      return other === el || el.children.some((child) => child.contains(other));
+    },
+    _scrollTopWrites: [],
+    get scrollTop() {
+      return el._scrollTopWrites.at(-1) ?? 0;
+    },
+    set scrollTop(value: number) {
+      el._scrollTopWrites.push(value);
     },
     querySelectorAll<T extends MockEl = MockEl>(selector: string): T[] {
       // Strip leading dot for class selectors. Supports two forms:

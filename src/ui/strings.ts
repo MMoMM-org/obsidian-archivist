@@ -392,6 +392,10 @@ export const S = {
   FILE_VERSIONS_COL_PREVIEW: 'Preview',
   FILE_VERSIONS_EMPTY: 'No backed-up versions found for this file.',
   FILE_VERSIONS_NO_SELECTION: 'Select a version to preview.',
+  FILE_VERSIONS_PROGRESS: (checked: number, total: number): string =>
+    `Checked ${checked} of ${total} snapshot${total === 1 ? '' : 's'}…`,
+  FILE_VERSIONS_PARTIAL: (failed: number): string =>
+    `${failed} snapshot${failed === 1 ? '' : 's'} could not be read.`,
   FILE_VERSIONS_LIVE_LABEL: 'Live vault',
   FILE_VERSIONS_LIVE_MISSING: 'Not in live vault',
 

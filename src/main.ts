@@ -1406,7 +1406,6 @@ export default class ArchivistPlugin extends Plugin {
     this.registerView(FILE_VERSIONS_VIEW_TYPE, (leaf) => {
       return new FileVersionsView(leaf, {
         restoreService,
-        manifestCache,
         historyLoader,
         restoreOperations,
         noticeCenter: {
