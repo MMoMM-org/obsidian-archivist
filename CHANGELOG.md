@@ -1,3 +1,9 @@
+## [0.15.1](https://github.com/MMoMM-org/obsidian-archivist/compare/0.15.0...0.15.1) (2026-11-30)
+
+### Bug Fixes
+
+* **retention:** log only the error code when cache invalidation or GC trigger fails ([#166](https://github.com/MMoMM-org/obsidian-archivist/issues/166)) ([#171](https://github.com/MMoMM-org/obsidian-archivist/issues/171)) ([81c872c](https://github.com/MMoMM-org/obsidian-archivist/commit/81c872cbea89a26289372880aae4615a5b4089ff))
+
 ## [0.15.0](https://github.com/MMoMM-org/obsidian-archivist/compare/0.14.6...0.15.0) (2026-11-29)
 
 ### Features
