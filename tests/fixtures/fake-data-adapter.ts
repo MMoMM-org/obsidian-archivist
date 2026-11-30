@@ -8,8 +8,9 @@
  * writes, permission errors). This fake pins those semantics in one place;
  * its contract tests live in fake-data-adapter.test.ts.
  *
- * Semantics (source: SDD "Implementation Gotchas" + obsidian.d.ts). Each one
- * is ASSUMED — live probe in the dev vault pending (T1.1 step 3):
+ * Semantics (source: SDD "Implementation Gotchas" + obsidian.d.ts), checked
+ * by a console probe against Obsidian's desktop adapter on 2026-11-30
+ * (T1.1 step 3). Items marked "not probed" are still assumptions:
  * - list(dir): `{files, folders}` of direct children, as full vault-relative
  *   paths; foreign files (`.DS_Store`) are listed like any other. Missing dir
  *   → ENOENT; a file → ENOTDIR.
@@ -18,13 +19,19 @@
  * - read(p) / remove(p): missing → ENOENT; a folder → EISDIR.
  * - stat(p): `null` for a missing path; `{type: 'folder', ...}` for a folder;
  *   `{type: 'file', size (UTF-8 bytes), ctime, mtime}` for a file.
+ *   The real adapter reports a folder's on-disk size (e.g. 96); the fake
+ *   reports 0. No caller reads a folder's size.
  * - mkdir(p): creates missing ancestors, no error when the folder exists;
  *   EEXIST when a file occupies the path.
- * - rmdir(p, false): non-empty → ENOTEMPTY; rmdir(p, true) removes the
- *   subtree. Missing → ENOENT; a file → ENOTDIR.
- * - Errors are Node-style (`code`, `errno`, `syscall`, `path`), and both
- *   `.path` and `.message` carry the ABSOLUTE path (`basePath` + vault path),
- *   which is why callers must log reason codes, never messages.
+ * - rmdir(p, false) on a non-empty folder → `ERR_FS_EISDIR` with name
+ *   `SystemError` (Node's fs.rm), not ENOTEMPTY. rmdir(p, true) removes the
+ *   subtree. Missing → ENOENT. Not probed: a file → ENOTDIR, and an empty
+ *   folder without `recursive` (the fake removes it; fs.rm may reject it).
+ *   Production code does not call rmdir.
+ * - Errors are Node-style (`code`, `errno`, `syscall`, `path`). Not probed
+ *   (the probe printed codes only): `.path` and `.message` carry the ABSOLUTE
+ *   path (`basePath` + vault path), which is why callers log reason codes,
+ *   never messages.
  *
  * Test hooks: `hold(op)` parks calls on a deferred until released;
  * `injectFault(op, ...)` makes calls throw (optionally leaving a truncated
@@ -38,8 +45,8 @@ export type FakeAdapterOp =
   | 'read' | 'write' | 'remove' | 'list' | 'stat' | 'mkdir' | 'rmdir' | 'exists';
 
 export type FakeFsErrorCode =
-  | 'ENOENT' | 'ENOTDIR' | 'EISDIR' | 'EEXIST' | 'ENOTEMPTY'
-  | 'ENOSPC' | 'EACCES' | 'EPERM' | 'EIO';
+  | 'ENOENT' | 'ENOTDIR' | 'EISDIR' | 'EEXIST'
+  | 'ENOSPC' | 'EACCES' | 'EPERM' | 'EIO' | 'ERR_FS_EISDIR';
 
 export interface FakeFsError extends Error {
   code: FakeFsErrorCode;
@@ -83,11 +90,11 @@ const ERRNO: Record<FakeFsErrorCode, [number, string]> = {
   ENOTDIR: [-20, 'not a directory'],
   EISDIR: [-21, 'illegal operation on a directory'],
   EEXIST: [-17, 'file already exists'],
-  ENOTEMPTY: [-66, 'directory not empty'],
   ENOSPC: [-28, 'no space left on device'],
   EACCES: [-13, 'permission denied'],
   EPERM: [-1, 'operation not permitted'],
   EIO: [-5, 'i/o error'],
+  ERR_FS_EISDIR: [-21, 'Path is a directory'],
 };
 
 const SYSCALL: Record<FakeAdapterOp, string> = {
@@ -177,7 +184,7 @@ export class FakeDataAdapter implements StoreSubset {
     await this.enter('rmdir', normalizedPath);
     this.assertFolder('rmdir', normalizedPath);
     if (!recursive && this.hasChildren(normalizedPath)) {
-      throw this.error('ENOTEMPTY', 'rmdir', normalizedPath);
+      throw this.error('ERR_FS_EISDIR', 'rm', normalizedPath);
     }
     this.deleteSubtree(normalizedPath);
   }
@@ -291,6 +298,8 @@ export class FakeDataAdapter implements StoreSubset {
     const absolute = path === ROOT ? this.basePath : `${this.basePath}/${path}`;
     const [errno, text] = ERRNO[code];
     const err = new Error(`${code}: ${text}, ${syscall} '${absolute}'`) as FakeFsError;
+    // Node raises ERR_FS_* codes as SystemError, plain errno codes as Error.
+    if (code.startsWith('ERR_FS_')) err.name = 'SystemError';
     return Object.assign(err, { code, errno, syscall, path: absolute });
   }
 }

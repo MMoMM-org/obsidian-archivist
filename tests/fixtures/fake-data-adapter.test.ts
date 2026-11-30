@@ -200,13 +200,14 @@ describe('FakeDataAdapter — mkdir and rmdir', () => {
     expect(await adapter.exists(DIR)).toBe(false);
   });
 
-  it('rmdir(p, false) throws ENOTEMPTY on a non-empty folder and keeps its content', async () => {
+  it('rmdir(p, false) throws ERR_FS_EISDIR (SystemError) on a non-empty folder and keeps its content', async () => {
     const adapter = makeAdapter();
     adapter.seedFile(`${DIR}/a.json`, '{}');
 
     const err = await caught(adapter.rmdir(DIR, false));
 
-    expect(err.code).toBe('ENOTEMPTY');
+    expect(err.code).toBe('ERR_FS_EISDIR');
+    expect(err.name).toBe('SystemError');
     expect(err.path).toBe(`${BASE}/${DIR}`);
     expect(await adapter.read(`${DIR}/a.json`)).toBe('{}');
   });
