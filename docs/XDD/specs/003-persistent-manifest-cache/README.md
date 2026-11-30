@@ -24,9 +24,9 @@ Implementation is complete and every PRD criterion is traced in `plan/README.md`
 
 | Gate | How it closes |
 |------|---------------|
-| ~~Timing targets~~ — closed 2026-11-30 (0.15.0, Privat-Test): from memory 1048 ms, from disk after restart 1145 ms, `parse_ms_max` ≤ 6 ms, `longest_task_ms` 1 ms, `failed` 0. The cold-open total was not captured (266 downloads, all rows shown) | Live check by the user on Privat-Test (T4.3 list in `plan/phase-4.md`) |
+| ~~Timing targets~~ — closed 2026-11-30 (0.15.0, Privat-Test): from memory 1048 ms, from disk after restart 1145 ms, `parse_ms_max` ≤ 6 ms, `longest_task_ms` 1 ms, `failed` 0; cold open (cache cleared, 264 downloads): first rows after 1518 ms, all rows after 53 s with rows appearing progressively | Live check by the user on Privat-Test (T4.3 list in `plan/phase-4.md`) |
 | Obsidian Sync does not sync `manifest-cache/` | User-confirmed; not testable here |
-| Real `DataAdapter` semantics behind the shared fake | Dev-vault console probe from T1.1 (pending) |
+| ~~Real `DataAdapter` semantics behind the shared fake~~ — closed 2026-11-30: console probe on Privat-Test matched the fake except `rmdir(p, false)` on a non-empty folder (`ERR_FS_EISDIR` / `SystemError`, not ENOTEMPTY); fake and its test aligned, production code does not call rmdir | Console probe from T1.1 |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
 
@@ -60,7 +60,8 @@ Implementation is complete and every PRD criterion is traced in `plan/README.md`
 | 2026-11-29 | Re-authentication with a different Dropbox account clears the local manifest cache | User choice at phase 3 validation (drift D2): compare the account email in the OAuth callback and call clearAll() when it changes; same account keeps the cache. Extends ADR-9 beyond disconnect. |
 | 2026-11-29 | Partial-clear notice is count-free | A failed listing reports failed=1 as an unknown count, so the notice names the folder without a number (T3.5). |
 | 2026-11-29 | Implementation complete | Branch feat/134-persistent-manifest-cache, 4 phases / 18 tasks, 2112 tests green (baseline 1730); PR pending, release version set by semantic-release on merge. New: ManifestDiskStore, tiered ManifestCache (+DiskTier/Reconciler/Match/Fetch/WeightedLru), VersionWalker, HistoryLoader, progressive FileVersionsView, fileHistoryOpener, clear button, diagnostics lines, PRIVACY Local data. Open gates: live timing check, T1.1 adapter probe. |
-| 2026-11-30 | Timing gate closed after the live check on 0.15.0 | Privat-Test, 264–266 snapshots: second open 1048 ms from memory, after restart 1145 ms from disk (was 42 s / 53 s); `parse_ms_max` ≤ 6 ms, `longest_task_ms` 1 ms. After backup + retention: committed entry appended, 3 pruned ids evicted (`not_in_index`), rest served from memory. About 1 s of each open is the index download. Remaining gate: T1.1 adapter probe. |
+| 2026-11-30 | Timing gate closed after the live check on 0.15.0 | Privat-Test, 264–266 snapshots: second open 1048 ms from memory, after restart 1145 ms from disk (was 42 s / 53 s); `parse_ms_max` ≤ 6 ms, `longest_task_ms` 1 ms. After backup + retention: committed entry appended, 3 pruned ids evicted (`not_in_index`), rest served from memory. About 1 s of each open is spent before the first manifest (likely the index download). Cold open: first rows after 1.5 s, full list after 53 s (Dropbox throughput, unchanged by design). |
+| 2026-11-30 | T1.1 adapter probe closed | Console probe on Privat-Test (list shape, write into a missing folder → ENOENT, stat of a missing path → null, read/remove/list/mkdir error codes) matched the fake. One difference: non-recursive rmdir on a non-empty folder raises `ERR_FS_EISDIR` (SystemError); the fake now does the same. All spec 003 gates are closed. |
 
 ## Context
 
