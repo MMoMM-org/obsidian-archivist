@@ -28,6 +28,8 @@ import { snapshotsDir, snapshotPath } from '../../src/util/paths';
 // ---------------------------------------------------------------------------
 
 const VAULT_PREFIX = 'test-vault';
+// Privacy sentinel: must never reach a log payload (#166).
+const SENTINEL_PATH = '/SECRET/vault/Notes/diary.md';
 const SNAPSHOTS_DIR = snapshotsDir(VAULT_PREFIX);
 
 // ---------------------------------------------------------------------------
@@ -531,7 +533,7 @@ describe('RetentionService', () => {
       const logger = makeFakeLogger();
 
       const throwingGcSweep = vi.fn(() => {
-        throw new Error('boom from gc');
+        throw Object.assign(new Error(`boom from gc ${SENTINEL_PATH}`), { code: 'EBOOM' });
       });
 
       const deps = {
@@ -553,7 +555,8 @@ describe('RetentionService', () => {
         (args: unknown[]) => args[0] === 'gc_sweep_trigger_failed',
       );
       expect(warnCall).toBeDefined();
-      expect((warnCall as unknown[])[1]).toMatchObject({ error: 'boom from gc' });
+      expect((warnCall as unknown[])[1]).toEqual({ code: 'EBOOM' });
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('SECRET');
     });
 
     it('fires triggerGcSweep once after prunes without awaiting', async () => {
@@ -889,6 +892,39 @@ describe('RetentionService', () => {
       await svc.runNow(NOW);
 
       expect(invalidateManifestCache).not.toHaveBeenCalled();
+    });
+
+    it('logs only the error code when invalidating the manifest cache throws (#166)', async () => {
+      const entries = [
+        makeIndexEntry(IDS.F1, '2026-01-01T10:00:00.000Z'),
+        makeIndexEntry(IDS.RECENT1, '2026-04-24T11:00:00.000Z'),
+      ];
+      const pluginStore = makeFakePluginStore(
+        makeLocalIndex(),
+        makeSettings({ always_keep_n: 0, never_prune_window_days: 0, recent_hours: 2, daily_days: 0, monthly_years: 0 }),
+      );
+      const snapshotIndexStore = makeFakeSnapshotIndexStore(makeSnapshotIndex(entries));
+      const logger = makeFakeLogger();
+      const svc = new RetentionService({
+        dropbox: makeFakeDropbox() as unknown as RetentionServiceDeps['dropbox'],
+        pluginStore: pluginStore as unknown as RetentionServiceDeps['pluginStore'],
+        snapshotIndexStore: snapshotIndexStore as unknown as RetentionServiceDeps['snapshotIndexStore'],
+        logger,
+        vaultPrefix: VAULT_PREFIX,
+        invalidateManifestCache: () => {
+          throw Object.assign(new Error(`EACCES: permission denied, ${SENTINEL_PATH}`), { code: 'EACCES' });
+        },
+        now: () => NOW,
+      });
+
+      const result = await svc.runNow(NOW);
+
+      expect(result.pruned_ids).toContain(IDS.F1);
+      const warnCall = logger.warn.mock.calls.find(
+        (args: unknown[]) => args[0] === 'manifest_cache_invalidate_failed',
+      );
+      expect((warnCall as unknown[])[1]).toEqual({ code: 'EACCES' });
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('SECRET');
     });
 
     it('triggers the GC sweep when at least one snapshot was pruned', async () => {

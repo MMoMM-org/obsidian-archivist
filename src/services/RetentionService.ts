@@ -18,6 +18,7 @@ import type { SnapshotIndex, SnapshotIndexEntry, SnapshotTier } from '../model/S
 import type { SnapshotIndexStore } from './SnapshotIndexStore';
 import { classifyTiers, evaluateTiers } from './retention/evaluator';
 import { augmentWithAncestors } from './retention/chainIntegrity';
+import { errCode } from '../util/errCode';
 import { snapshotsDir, snapshotPath } from '../util/paths';
 
 // ---------------------------------------------------------------------------
@@ -163,14 +164,14 @@ export class RetentionService {
         this.invalidateManifestCache?.();
       } catch (err) {
         this.logger.warn('manifest_cache_invalidate_failed', {
-          error: err instanceof Error ? err.message : String(err),
+          code: errCode(err),
         });
       }
       try {
         void this.triggerGcSweep?.();
       } catch (err) {
         this.logger.warn('gc_sweep_trigger_failed', {
-          error: err instanceof Error ? err.message : String(err),
+          code: errCode(err),
         });
       }
     }

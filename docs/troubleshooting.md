@@ -203,8 +203,11 @@ Useful log prefixes:
     `manifest_cache_account_switch_clear_failed` (`code`) — a cache file
     operation failed. Archivist falls back to Dropbox; backups are not
     affected.
-- `manifest_cache_invalidate_failed` (`error`) — dropping the cached
+- `manifest_cache_invalidate_failed` (`code`) — dropping the cached
   snapshot list after a retention prune failed (warning, always logged).
+- `gc_sweep_trigger_failed` (`code`) — starting the blob clean-up after
+  a retention prune failed; it runs again after the next prune
+  (warning, always logged).
 - Timing lines for slow loads and restores (diagnostic logging only):
   `snapshot_index_loaded` (snapshot count, download and parse time),
   `manifest_loaded` (`source`: `memory`, `disk` or `dropbox`; snapshot

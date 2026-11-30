@@ -2,19 +2,16 @@
 
 <!-- reconciled 2026-11-27 (#68) — replaces the 2026-04-23..28 snapshot -->
 
-## Current state (2026-11-29)
+## Current state (2026-11-30)
 
-- Latest release **0.14.6**, listed in the official community plugin registry.
-- Open issues: **#73** (README screenshots — needs the user to capture them), plus the deferred items below. Priority labels: `P0-must` / `P1-should` / `P2-could`.
-- **In progress:** #134 / spec 003 (persistent local manifest cache, `<pluginDir>/manifest-cache/`) on `feat/134-persistent-manifest-cache`. Phases 1–3 done; phase 4: docs (PRIVACY.md "Local data", troubleshooting events) + e2e tests (`tests/integration/manifest-cache-e2e*.test.ts`).
-
-## Still-open deferred review items
-
-From the 2026-04-27 review, filed as issues on 2026-11-27:
-
-- **P1** #134 FileVersionsView manifest cache thrashes above 50 snapshots (M7) — being fixed by spec 003, see "In progress"
+- Latest release **0.15.0**, listed in the official community plugin registry.
+- Open P1 issues: #146 (chain depth cap vs long intact chain), #141 (timing logs). P2: #163, #164, #165, #167. Needs the user: #73 (README screenshots). Priority labels: `P0-must` / `P1-should` / `P2-could`.
+- Local `node_modules` in the Docker container is stale (obsidian 1.12.3 vs lock 1.14.4) → `npm run build` / `lint` fail locally on untouched files; CI is the source of truth until a non-sandboxed `npm ci`.
 
 ## Done (history)
+
+- **2026-11-30:** #166 retention warn logs use `errCode` only (`manifest_cache_invalidate_failed`, `gc_sweep_trigger_failed`).
+- **2026-11-29/30:** #134 / spec 003 persistent local manifest cache (`<pluginDir>/manifest-cache/`) + progressive file history (0.15.0, PRs #168, #170).
 
 - **2026-11-28:** #135 row `aria-label` (0.14.3); #138 LOW polish batch (shared timestamp formatter, `pathsUnderDir`, `BannerCode` union, listbox labels, arrow-key fix) (0.14.4); #137 in-place row selection via `RowSelection` (`src/ui/rowSelection.ts`) (0.14.5).
 - **2026-11-29:** #136 directory restore runs 4 files at a time via `mapWithConcurrency` (`src/util/concurrency.ts`) (0.14.6); #67 chain-break retention integration test (`tests/integration/retention-chain-break.test.ts`).
