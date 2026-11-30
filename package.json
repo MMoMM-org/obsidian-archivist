@@ -39,7 +39,7 @@
 		"@semantic-release/exec": "^7.0.3",
 		"@semantic-release/git": "^10.0.1",
 		"@semantic-release/github": "^12.0.8",
-		"@types/node": "22.20.5",
+		"@types/node": "22.20.7",
 		"@vitest/coverage-v8": "4.1.12",
 		"conventional-changelog-conventionalcommits": "^9.0.0",
 		"esbuild": "0.28.2",
@@ -51,7 +51,7 @@
 		"stylelint": "17.16.0",
 		"stylelint-no-unsupported-browser-features": "8.1.2",
 		"typescript": "6.0.3",
-		"typescript-eslint": "8.73.0",
+		"typescript-eslint": "8.74.0",
 		"vitest": "4.1.12"
 	}
 }
