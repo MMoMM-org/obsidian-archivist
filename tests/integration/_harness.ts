@@ -354,7 +354,13 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
   );
   await eventQueue.init();
 
+  // Snapshot ids are minute-granular (#164): a same-type backup in the same
+  // minute waits for the next one. Instead of sleeping, skip the backup
+  // clock ahead; it still follows Date.now(), so fake timers keep working.
+  let backupClockOffsetMs = 0;
   const backupService = new BackupService({
+    now: () => new Date(Date.now() + backupClockOffsetMs).toISOString(),
+    sleep: async (ms) => { backupClockOffsetMs += ms; },
     dropbox: mockDropbox as unknown as Parameters<typeof BackupService>[0]['dropbox'],
     vault: vault as unknown as Parameters<typeof BackupService>[0]['vault'],
     hasher: sha256hex,

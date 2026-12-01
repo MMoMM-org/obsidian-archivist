@@ -248,6 +248,8 @@ function makeHarness(
      * depth tests (Cluster G) to assert the new `reason` metadata.
      */
     logger?: Logger;
+    /** Injected wait for the snapshot-id collision guard (#164). Defaults to a no-op. */
+    sleep?: (ms: number) => Promise<void>;
   } = {},
 ) {
   const dropbox = opts.dropbox ?? makeFakeDropbox();
@@ -307,6 +309,7 @@ function makeHarness(
     vaultPrefix: VAULT_PREFIX,
     vaultName: VAULT_NAME,
     now: opts.now ?? (() => '2026-04-24T10:00:00.000Z'),
+    sleep: opts.sleep ?? (async () => {}),
     ...(opts.changeDetector ? { changeDetector: opts.changeDetector as never } : {}),
     ...(opts.vaultIdentity ? { vaultIdentity: opts.vaultIdentity as never } : {}),
     ...(opts.logger ? { logger: opts.logger } : {}),
@@ -2120,6 +2123,7 @@ describe('BackupService — vault-identity guard', () => {
     const vaultIdentity = makeFakeVaultIdentity({ kind: 'ok' });
     const { service } = makeHarness(makeVaultFiles(2), {
       vaultIdentity,
+      now: () => '2026-04-24T12:00:00.000Z',
       initialIndex: {
         last_full_snapshot_id: '2026-04-24T10-00-full',
         last_full_commit_at: '2026-04-24T10:00:00.000Z',
@@ -2150,7 +2154,12 @@ describe('BackupService — vault-identity guard', () => {
       kind: 'fresh-folder',
       localId: 'loc-id-fresh',
     });
-    const { service } = makeHarness(makeVaultFiles(2), { vaultIdentity });
+    // One minute per clock read, so the second FULL gets its own id (#164).
+    let minute = 0;
+    const { service } = makeHarness(makeVaultFiles(2), {
+      vaultIdentity,
+      now: () => new Date(Date.UTC(2026, 3, 24, 12, minute++)).toISOString(),
+    });
 
     // First runFull: triggers checkConsistency + claimRemote.
     await service.runFull();
@@ -2236,6 +2245,7 @@ describe('BackupService — chain-walk depth ceiling (Cluster G)', () => {
     const { service } = makeHarness(makeVaultFiles(2), {
       dropbox,
       logger,
+      now: () => '2026-04-25T12:00:00.000Z',
       initialIndex: {
         last_full_snapshot_id: '2026-04-24T10-00-full',
         last_full_commit_at: '2026-04-24T10:00:00.000Z',
@@ -2360,6 +2370,7 @@ describe('BackupService — chain-walk depth ceiling (Cluster G)', () => {
     const { service } = makeHarness(makeVaultFiles(1), {
       dropbox,
       logger,
+      now: () => '2026-04-25T12:00:00.000Z',
       initialIndex: {
         last_full_snapshot_id: '2026-04-24T10-00-full',
         last_full_commit_at: '2026-04-24T10:00:00.000Z',
@@ -2457,5 +2468,89 @@ describe('BackupService — committed result', () => {
 
     expect(result.committed?.indexRebuilt).toBe(true);
     expect(result.committed?.entry.id).toBe(indexState.snapshots[0].id);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #164 — two snapshots of the same type in one minute must not share an id
+// ---------------------------------------------------------------------------
+
+describe('BackupService — snapshot id collision guard (#164)', () => {
+  // A clock the injected sleep advances, so "wait for the next minute" is observable.
+  function makeClock(startIso: string) {
+    let nowMs = Date.parse(startIso);
+    const sleeps: number[] = [];
+    return {
+      now: () => new Date(nowMs).toISOString(),
+      tick: (ms: number) => { nowMs += ms; },
+      sleep: async (ms: number) => { sleeps.push(ms); nowMs += ms; },
+      sleeps,
+    };
+  }
+
+  it('waits for the next minute when an inc would reuse the previous inc id', async () => {
+    const vaultFiles = new Map([['a.md', new TextEncoder().encode('v1')]]);
+    const clock = makeClock('2026-04-24T10:00:10.000Z');
+    const { service, dropbox, pluginStore } = makeHarness(vaultFiles, {
+      now: clock.now,
+      sleep: clock.sleep,
+    });
+    await runFullAndPrime(service, pluginStore);
+
+    clock.tick(5_000); // 10:00:15
+    vaultFiles.set('a.md', new TextEncoder().encode('v2'));
+    pluginStore.setQueue({
+      ...emptyEventQueue(),
+      entries: [makeEntry({ type: 'modify', path: 'a.md', observed_at: clock.now() })],
+    });
+    await service.runIncremental();
+    const firstIncId = pluginStore.getIndex().last_inc_snapshot_id as string;
+    expect(firstIncId).toBe('2026-04-24T10-00-inc');
+
+    clock.tick(5_000); // 10:00:20 — same minute
+    vaultFiles.set('a.md', new TextEncoder().encode('v3'));
+    pluginStore.setQueue({
+      ...emptyEventQueue(),
+      committed_through: pluginStore.getQueue().committed_through,
+      entries: [makeEntry({ type: 'modify', path: 'a.md', observed_at: clock.now() })],
+    });
+    await service.runIncremental();
+
+    expect(clock.sleeps).toHaveLength(1);
+    const secondIncId = pluginStore.getIndex().last_inc_snapshot_id as string;
+    expect(secondIncId).toBe('2026-04-24T10-01-inc');
+    const second = dropbox.store.get(`${VAULT_PREFIX}/snapshots/${secondIncId}.json`) as Record<string, unknown>;
+    expect(second.parent_id).toBe(firstIncId);
+    const first = dropbox.store.get(`${VAULT_PREFIX}/snapshots/${firstIncId}.json`) as Record<string, unknown>;
+    expect((first.files as Record<string, { hash: string }>)['a.md']).toBeDefined();
+  });
+
+  it('waits for the next minute when a full would reuse the previous full id', async () => {
+    const vaultFiles = new Map([['a.md', new TextEncoder().encode('v1')]]);
+    const clock = makeClock('2026-04-24T10:00:10.000Z');
+    const { service, pluginStore } = makeHarness(vaultFiles, { now: clock.now, sleep: clock.sleep });
+
+    await service.runFull();
+    expect(pluginStore.getIndex().last_full_snapshot_id).toBe('2026-04-24T10-00-full');
+    clock.tick(20_000); // 10:00:30
+    await service.runFull();
+
+    expect(clock.sleeps).toEqual([30_000]);
+    expect(pluginStore.getIndex().last_full_snapshot_id).toBe('2026-04-24T10-01-full');
+  });
+
+  it('fails instead of overwriting when the clock does not move past the minute', async () => {
+    const vaultFiles = new Map([['a.md', new TextEncoder().encode('v1')]]);
+    const sleep = vi.fn(async () => {});
+    const { service, dropbox } = makeHarness(vaultFiles, {
+      now: () => '2026-04-24T10:00:10.000Z',
+      sleep,
+    });
+    await service.runFull();
+    const before = getManifestPaths(dropbox.store).length;
+
+    await expect(service.runFull()).rejects.toThrow(/Snapshot id .* is already taken/);
+    expect(getManifestPaths(dropbox.store)).toHaveLength(before);
+    expect(sleep).toHaveBeenCalled();
   });
 });

@@ -225,6 +225,10 @@ Useful log prefixes:
 - `show_history_command` / `show_history_command_failed` (`code`,
   `ms`) — the *Show history of current file* command started or failed
   (no path is logged).
+- `snapshot_id_collision_wait` (`type`, `wait_ms`) — a backup of the
+  same type already ran this minute; snapshot ids only go down to the
+  minute, so the new backup waits for the next minute instead of
+  overwriting the first one (always logged).
 - `retention_pruned` — one line per snapshot retention deleted.
 - `repair_` / `gc_` — repair commands and garbage-collection sweeps.
 

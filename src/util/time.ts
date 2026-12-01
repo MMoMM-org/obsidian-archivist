@@ -5,7 +5,7 @@
 /**
  * Parse a snapshot id back to its UTC epoch-ms timestamp.
  *
- * Snapshot ids are produced by `ManifestBuilder.deriveId` from the UTC
+ * Snapshot ids are produced by `ManifestBuilder.deriveSnapshotId` from the UTC
  * `createdAt` in the format `YYYY-MM-DDTHH-MM-{full|inc}` (minute resolution,
  * UTC). Round-tripping is lossy below the minute boundary — that's by design,
  * the id is a stable filesystem-safe identifier, not a high-precision clock
