@@ -1,3 +1,9 @@
+## [0.15.2](https://github.com/MMoMM-org/obsidian-archivist/compare/0.15.1...0.15.2) (2026-12-01)
+
+### Bug Fixes
+
+* **backup:** wait for the next minute instead of reusing a snapshot id ([#164](https://github.com/MMoMM-org/obsidian-archivist/issues/164)) ([#174](https://github.com/MMoMM-org/obsidian-archivist/issues/174)) ([945036e](https://github.com/MMoMM-org/obsidian-archivist/commit/945036e456b8fa161693265071d362bc1a24a241))
+
 ## [0.15.1](https://github.com/MMoMM-org/obsidian-archivist/compare/0.15.0...0.15.1) (2026-11-30)
 
 ### Bug Fixes
