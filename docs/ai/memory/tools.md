@@ -22,3 +22,7 @@
 <!-- 2026-11-29 -->
 - **`src` has no `noUncheckedIndexedAccess`** — `arr[i]!` or `arr[i] as T` in `src/` fails lint (`no-unnecessary-type-assertion`). → Write plain `arr[i]` in src; the `!` is only needed in tests.
 - **Multi-day integration tests: fake only `Date`** — `vi.useFakeTimers({ toFake: ['Date'] })` + `vi.setSystemTime` per step drives real harness backups. → Snapshot ids are minute-granular; advance ≥1 min between backups or ids collide.
+
+<!-- 2026-11-30 -->
+- **macOS CI is off the PR path (#172)** — `ci.yml` tests on Ubuntu only; `ci-macos.yml` runs on push to `main`, PRs touching the restore CLI or its tests, and `workflow_dispatch`. → Never make `Test (macOS)` a required check: a path-filtered workflow that skips blocks the PR forever. A macOS job with empty `steps` and `cancelled` after 15 min never got a runner — not a code failure.
+- **The MiYo GitHub App token cannot rerun workflow jobs** (`Resource not accessible by integration`) **nor push changes under `.github/workflows/`** (no `workflows` permission), and a `!` shell command uses the same token. → The user reruns in the browser and pushes workflow branches from the host; don't push empty commits to retrigger without asking.

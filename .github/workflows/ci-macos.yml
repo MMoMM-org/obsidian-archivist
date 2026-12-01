@@ -1,0 +1,38 @@
+name: CI (macOS)
+
+# The restore CLI (scripts/restore.mjs) is a standalone Node script that
+# writes real files on the user's machine, so spec 001 phase 8 asks for
+# identical behaviour on Ubuntu and macOS. Everything else runs against
+# fakes, so the macOS job stays off the regular PR path: GitHub's macOS
+# runners queue long enough to block merges (#172). Not a required check —
+# a path-filtered workflow that is skipped would block PRs forever.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/restore.mjs'
+      - 'tests/services/restore-cli.test.ts'
+      - 'tests/integration/cli-parity.test.ts'
+      - 'tests/lifecycle/phase-8-integration.test.ts'
+      - '.github/workflows/ci-macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-macos:
+    name: Test (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm test

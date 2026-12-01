@@ -38,13 +38,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
 
+  # macOS runs in ci-macos.yml (main + restore-CLI changes only, #172).
   test:
     name: Test
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
