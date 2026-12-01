@@ -1,3 +1,9 @@
+## [0.15.3](https://github.com/MMoMM-org/obsidian-archivist/compare/0.15.2...0.15.3) (2026-12-01)
+
+### Bug Fixes
+
+* **browser:** refresh re-reads the snapshot index ([#163](https://github.com/MMoMM-org/obsidian-archivist/issues/163)) ([#175](https://github.com/MMoMM-org/obsidian-archivist/issues/175)) ([121a409](https://github.com/MMoMM-org/obsidian-archivist/commit/121a40914f4bfa7089d7277e71b2a24d0dd6dd1d))
+
 ## [0.15.2](https://github.com/MMoMM-org/obsidian-archivist/compare/0.15.1...0.15.2) (2026-12-01)
 
 ### Bug Fixes
