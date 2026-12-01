@@ -57,9 +57,9 @@ describe('Integration — rename-history', () => {
     const idx3 = fix.mockDropbox.readJson<{ snapshots: Array<{ id: string }> }>(
       fix.paths.snapshotIndex(),
     );
-    // Snapshot IDs are minute-resolution; two snapshots in the same second
-    // produce the same ID string. Allow 2 or 3 entries.
-    expect(idx3!.snapshots.length).toBeGreaterThanOrEqual(2);
+    // Two incs in the same minute get distinct ids (#164).
+    expect(idx3!.snapshots).toHaveLength(3);
+    expect(new Set(idx3!.snapshots.map((s) => s.id)).size).toBe(3);
 
     // Load the full manifest chain for the latest snapshot and build version history.
     // listVersionsForPath is a pure function — caller must supply the manifest chain.

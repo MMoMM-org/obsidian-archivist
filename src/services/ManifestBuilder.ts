@@ -38,7 +38,7 @@ export interface BuildIncManifestInput {
  * '2026-04-23T14:00:00.000Z' + 'full' → '2026-04-23T14-00-full'
  * Pattern: YYYY-MM-DDTHH-MM-(full|inc)
  */
-function deriveId(createdAt: string, type: 'full' | 'inc'): string {
+export function deriveSnapshotId(createdAt: string, type: 'full' | 'inc'): string {
   // Capture date and HH:MM, ignore seconds and fractional/timezone
   const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(createdAt);
   if (!match) throw new Error(`ManifestBuilder: invalid createdAt format: ${createdAt}`);
@@ -58,7 +58,7 @@ export function buildFullManifest(input: BuildFullManifestInput): SnapshotManife
 
   return {
     schema_version: '1.0',
-    id: deriveId(createdAt, 'full'),
+    id: deriveSnapshotId(createdAt, 'full'),
     type: 'full',
     parent_id: null,
     device_id: deviceId,
@@ -83,7 +83,7 @@ export function buildIncManifest(input: BuildIncManifestInput): SnapshotManifest
 
   return {
     schema_version: '1.0',
-    id: deriveId(createdAt, 'inc'),
+    id: deriveSnapshotId(createdAt, 'inc'),
     type: 'inc',
     parent_id: parentId,
     device_id: deviceId,

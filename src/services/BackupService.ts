@@ -16,7 +16,7 @@
 //   - Parallelism capped by settings.advanced.upload_parallelism (default 2).
 //   - Adaptive chunk size: 8 MB for files < 50 MB, 150 MB for files >= 50 MB (PERF-M2).
 
-import { buildFullManifest, buildIncManifest } from './ManifestBuilder';
+import { buildFullManifest, buildIncManifest, deriveSnapshotId } from './ManifestBuilder';
 import type { BackupProgressReporter } from './BackupProgress';
 import type { ChangeDetector } from './ChangeDetector';
 import type { SnapshotIndexStore } from './SnapshotIndexStore';
@@ -55,6 +55,12 @@ const DEFAULT_UPLOAD_PARALLELISM = 2;
  * while still firing several times during a long upload.
  */
 const PROGRESS_LOG_EVERY = 100;
+
+// Snapshot ids are minute-granular (#164): a same-type snapshot in the
+// same minute waits for the next one. A second wait only happens when the
+// clock is stuck, so give up after it rather than loop.
+const MINUTE_MS = 60_000;
+const MAX_ID_COLLISION_WAITS = 2;
 
 /**
  * Local 24h HH:MM:SS for diagnostic-log lifecycle lines. Users reading the
@@ -189,6 +195,8 @@ export interface BackupServiceDeps {
   vaultIdentity?: VaultIdentitySubset;
   /** Injectable clock for deterministic tests. Defaults to new Date().toISOString(). */
   now?: () => string;
+  /** Injectable wait for the snapshot-id collision guard (#164). Defaults to window.setTimeout. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /**
@@ -231,6 +239,7 @@ export class BackupService {
   private readonly rebuildSnapshotIndex: (() => Promise<void>) | null;
   private readonly vaultIdentity: VaultIdentitySubset | null;
   private readonly now: () => string;
+  private readonly sleep: (ms: number) => Promise<void>;
 
   /**
    * One-shot flag for the reconcile-on-startup pass. Flips to false after the
@@ -286,6 +295,32 @@ export class BackupService {
     this.rebuildSnapshotIndex = deps.rebuildSnapshotIndex ?? null;
     this.vaultIdentity = deps.vaultIdentity ?? null;
     this.now = deps.now ?? (() => new Date().toISOString());
+    this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => window.setTimeout(resolve, ms)));
+  }
+
+  /**
+   * createdAt for a new snapshot whose id differs from `previousId` (#164).
+   * Ids are minute-granular, so a second snapshot of the same type in the
+   * same minute would overwrite the first manifest under the same id, and
+   * an inc would name itself as its own parent. Waits for the next minute
+   * instead; the id format stays unchanged.
+   */
+  private async createdAtForNewSnapshot(
+    type: 'full' | 'inc',
+    previousId: string | null,
+  ): Promise<string> {
+    for (let wait = 0; ; wait++) {
+      const createdAt = this.now();
+      if (deriveSnapshotId(createdAt, type) !== previousId) return createdAt;
+      if (wait === MAX_ID_COLLISION_WAITS) {
+        throw new Error(
+          `Snapshot id ${previousId} is already taken and the clock did not move past that minute`,
+        );
+      }
+      const waitMs = MINUTE_MS - (Date.parse(createdAt) % MINUTE_MS);
+      this.logger.info('snapshot_id_collision_wait', { type, wait_ms: waitMs });
+      await this.sleep(waitMs);
+    }
   }
 
   /**
@@ -356,7 +391,8 @@ export class BackupService {
    */
   async runFull(opts?: { exclusionsApplied?: string[] | null }): Promise<BackupRunResult> {
     const exclusionsApplied = opts?.exclusionsApplied ?? null;
-    const createdAt = this.now();
+    const previousFullId = (await this.pluginStore.loadIndex())?.last_full_snapshot_id ?? null;
+    const createdAt = await this.createdAtForNewSnapshot('full', previousFullId);
     this.logger.info(`Starting full backup at ${hhmmssNow()}`);
     this.progress?.start({ kind: 'full' });
 
@@ -613,7 +649,7 @@ export class BackupService {
       await this.coordinator.verifyNoConflict();
 
       const deviceId = await this.coordinator.getOrCreateDeviceId();
-      const createdAt = this.now();
+      const createdAt = await this.createdAtForNewSnapshot('inc', index.last_inc_snapshot_id);
 
       // --- Read + hash changed files (only those that still exist on disk) ---
       // M8: O(1) Set lookup. The previous `getFiles().some((f) => f.path === p)`
