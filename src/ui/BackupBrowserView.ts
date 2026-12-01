@@ -43,6 +43,8 @@ const FILES_LABEL_ID = 'archivist-browser-files-label';
 
 export interface ManifestCacheSubset {
   listSnapshotsNewestFirst(): Promise<SnapshotIndexEntry[]>;
+  /** Drop the cached snapshot index only; manifests stay (#163). */
+  invalidateIndex(): void;
 }
 
 export interface RestoreServiceSubset {
@@ -923,7 +925,8 @@ export class BackupBrowserView extends ItemView {
   // ---------------------------------------------------------------------------
 
   /**
-   * Re-fetch the snapshot list from the manifest cache and re-render the
+   * Re-read the snapshot list from Dropbox (the cached index is dropped,
+   * manifests stay cached) and re-render the
    * snapshots column. If the previously-selected snapshot is still present
    * its selection (and the files/preview columns) are kept; otherwise the
    * view drops back to a no-selection state so the user isn't left with
@@ -936,6 +939,10 @@ export class BackupBrowserView extends ItemView {
     this._refreshing = true;
     this.refreshBtnEl?.setAttribute('aria-busy', 'true');
     try {
+      // Re-read snapshot_index.json: a device that never backs up or prunes
+      // would otherwise keep the index from session start and list
+      // snapshots another device already pruned (#163).
+      this.deps.manifestCache.invalidateIndex();
       const snapshots = await this.deps.manifestCache.listSnapshotsNewestFirst();
       if (this._closed) return;
       this.tiers = this.deps.tiersFor?.(snapshots) ?? new Map();

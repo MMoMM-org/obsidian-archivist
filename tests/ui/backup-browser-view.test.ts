@@ -19,6 +19,8 @@
 //  12. Unload: onClose clears the container without throwing
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { ManifestCache } from '../../src/services/ManifestCache';
+import { snapshotIndexPath } from '../../src/util/paths';
 
 // Stub ConfirmRestoreModal so the dir-restore tests can fire button clicks
 // without the real modal's onOpen() reaching for `activeDocument` (which is
@@ -128,6 +130,17 @@ function findAllByClass(el: MockEl, cls: string): MockEl[] {
   return results;
 }
 
+/**
+ * Most overrides only stub the list; refresh also calls invalidateIndex (#163).
+ * Adds a stub in place so a real ManifestCache keeps its prototype methods.
+ */
+function withInvalidateIndex(
+  cache: Partial<BackupBrowserDeps['manifestCache']> & Pick<BackupBrowserDeps['manifestCache'], 'listSnapshotsNewestFirst'>,
+): BackupBrowserDeps['manifestCache'] {
+  if (!('invalidateIndex' in cache)) Object.assign(cache, { invalidateIndex: vi.fn() });
+  return cache as BackupBrowserDeps['manifestCache'];
+}
+
 /** Create a fake deps object with controllable mocks. */
 function makeDeps(overrides?: Partial<BackupBrowserDeps>): BackupBrowserDeps {
   const defaultRestoreService = {
@@ -160,6 +173,7 @@ function makeDeps(overrides?: Partial<BackupBrowserDeps>): BackupBrowserDeps {
     notify: vi.fn(),
     app: makeApp(),
     ...overrides,
+    manifestCache: withInvalidateIndex(overrides?.manifestCache ?? defaultManifestCache),
   };
 }
 
@@ -810,6 +824,45 @@ describe('BackupBrowserView snapshot refresh', () => {
     // no longer in the list.
     expect(view['selectedSnapshot']).toBeNull();
     expect(view['selectedPath']).toBeNull();
+  });
+
+  it('drops the cached index before listing, so refresh re-reads snapshot_index.json (#163)', async () => {
+    const calls: string[] = [];
+    const manifestCache = {
+      invalidateIndex: vi.fn(() => { calls.push('invalidate'); }),
+      listSnapshotsNewestFirst: vi.fn(async () => { calls.push('list'); return []; }),
+    };
+    const view = new BackupBrowserView(makeLeaf(), makeDeps({ manifestCache }));
+    await view.onOpen();
+    calls.length = 0;
+
+    await view._refreshSnapshots();
+
+    expect(calls).toEqual(['invalidate', 'list']);
+  });
+
+  it('a snapshot removed on Dropbox disappears after refresh (real ManifestCache, #163)', async () => {
+    const prefix = 'test-vault';
+    const keep = makeSnapshot({ id: '2026-04-24T09-00-full', type: 'full', created_at: '2026-04-24T09:00:00.000Z' });
+    const pruned = makeSnapshot({ id: '2026-04-24T08-00-full', type: 'full', created_at: '2026-04-24T08:00:00.000Z' });
+    let remote = [keep, pruned];
+    const dropbox = {
+      downloadJson: vi.fn(async (path: string) => {
+        if (path !== snapshotIndexPath(prefix)) throw new Error('unexpected download');
+        return { schema_version: '1.0', last_updated_at: '2026-04-24T10:00:00.000Z', snapshots: remote };
+      }),
+    };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    const cache = new ManifestCache({ dropbox: dropbox as never, vaultPrefix: prefix, logger });
+    const view = new BackupBrowserView(makeLeaf(), makeDeps({ manifestCache: cache }));
+    await view.onOpen();
+    await view._selectSnapshot(pruned);
+
+    remote = [keep]; // retention on the designated device pruned it
+    await view._refreshSnapshots();
+
+    expect(dropbox.downloadJson).toHaveBeenCalledTimes(2);
+    expect(view['selectedSnapshot']).toBeNull();
   });
 });
 
