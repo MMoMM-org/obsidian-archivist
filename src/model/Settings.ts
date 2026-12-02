@@ -4,8 +4,15 @@ import { ConfigError, configInvalid } from './Errors';
 // ROB-006: schema_version is a string literal union — one entry per schema
 // shape, not a freewheeling string. Each version introduced here MUST have a
 // matching migration in SETTINGS_MIGRATIONS below.
-export type SettingsSchemaVersion = '1.0' | '1.1';
-export const CURRENT_SETTINGS_SCHEMA: SettingsSchemaVersion = '1.1';
+export type SettingsSchemaVersion = '1.0' | '1.1' | '1.2';
+export const CURRENT_SETTINGS_SCHEMA: SettingsSchemaVersion = '1.2';
+
+// Chain limit (spec 004 ADR-5): chain length in INCs at which the next INC is
+// promoted to a FULL. Bounds keep restores cheap (upper) without forcing
+// frequent expensive FULLs (lower).
+export const CHAIN_LIMIT_MIN = 50;
+export const CHAIN_LIMIT_MAX = 500;
+export const CHAIN_LIMIT_DEFAULT = 200;
 
 export interface RetentionSettings {
   /**
@@ -37,6 +44,8 @@ export interface ScheduleSettings {
   active_window_end: string;
   startup_grace_minutes: number;
   quiet_after_event_minutes: number;
+  /** Integer in [CHAIN_LIMIT_MIN, CHAIN_LIMIT_MAX]; added in schema 1.2. */
+  chain_limit_incs: number;
 }
 
 export interface NotificationSettings {
@@ -98,6 +107,20 @@ export const SETTINGS_MIGRATIONS: SettingsMigration[] = [
       };
     },
   },
+  // 1.1 → 1.2: add schedule.chain_limit_incs (spec 004). A stored value is
+  // kept; normalizeChainLimit later replaces it when invalid.
+  {
+    from: '1.1',
+    to: '1.2',
+    migrate: (old: Record<string, unknown>): Record<string, unknown> => {
+      const schedule = isObject(old.schedule) ? old.schedule : {};
+      return {
+        ...old,
+        schema_version: '1.2',
+        schedule: { chain_limit_incs: CHAIN_LIMIT_DEFAULT, ...schedule },
+      };
+    },
+  },
 ];
 
 export const DEFAULT_SETTINGS: PluginSettings = {
@@ -121,6 +144,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     active_window_end: '22:00',
     startup_grace_minutes: 10,
     quiet_after_event_minutes: 2,
+    chain_limit_incs: CHAIN_LIMIT_DEFAULT,
   },
   notifications: {
     preflight_notice_enabled: true,
@@ -165,6 +189,10 @@ function isHHMM(v: unknown): v is string {
   return typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
 }
 
+function isChainLimit(v: unknown): v is number {
+  return Number.isInteger(v) && (v as number) >= CHAIN_LIMIT_MIN && (v as number) <= CHAIN_LIMIT_MAX;
+}
+
 function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((s) => typeof s === 'string');
 }
@@ -193,7 +221,8 @@ export function isScheduleSettings(v: unknown): v is ScheduleSettings {
     isHHMM(v.active_window_start) &&
     isHHMM(v.active_window_end) &&
     typeof v.startup_grace_minutes === 'number' &&
-    typeof v.quiet_after_event_minutes === 'number'
+    typeof v.quiet_after_event_minutes === 'number' &&
+    isChainLimit(v.chain_limit_incs)
   );
 }
 
@@ -240,7 +269,20 @@ export function isPluginSettings(v: unknown): v is PluginSettings {
 // ---------------------------------------------------------------------------
 // Parse + migrate
 
-const KNOWN_VERSIONS: readonly string[] = ['1.0', '1.1'];
+const KNOWN_VERSIONS: readonly string[] = ['1.0', '1.1', '1.2'];
+
+/**
+ * Replaces a missing, non-integer or out-of-range `schedule.chain_limit_incs`
+ * with CHAIN_LIMIT_DEFAULT. One bad field must not reset every user setting
+ * through the PluginStore DEFAULT_SETTINGS fallback (spec 004, PRD edge case
+ * "invalid limit → default"). Pure; a no-op when `schedule` is absent or not
+ * an object, so bare blobs checked by custom guards pass through untouched.
+ */
+export function normalizeChainLimit(blob: Record<string, unknown>): Record<string, unknown> {
+  const schedule = blob.schedule;
+  if (!isObject(schedule) || isChainLimit(schedule.chain_limit_incs)) return blob;
+  return { ...blob, schedule: { ...schedule, chain_limit_incs: CHAIN_LIMIT_DEFAULT } };
+}
 
 export interface ParseSettingsResult {
   settings: PluginSettings;
@@ -262,7 +304,8 @@ export interface ParseSettingsOptions {
 
 /**
  * parseSettings applies SETTINGS_MIGRATIONS in order when the stored
- * schema_version is older than the current one, then validates the shape.
+ * schema_version is older than the current one, normalises
+ * `schedule.chain_limit_incs` (normalizeChainLimit), then validates the shape.
  *
  * On failure modes:
  *  - blob is not an object → ConfigError('SCHEMA_INVALID')
@@ -336,6 +379,8 @@ export function parseSettings(
       throw new ConfigError('SETTINGS_MIGRATION_FAILED', 'migration chain did not terminate', false);
     }
   }
+
+  current = normalizeChainLimit(current);
 
   if (!guard(current)) {
     throw new ConfigError(
