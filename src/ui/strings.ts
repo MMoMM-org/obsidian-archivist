@@ -456,8 +456,8 @@ export const S = {
   SETTINGS_FULL_TIME: 'Full backup time (local)',
   SETTINGS_INC_INTERVAL: 'Incremental backup interval',
   SETTINGS_CHAIN_LIMIT: 'Full backup after incremental backups',
-  SETTINGS_CHAIN_LIMIT_DESC:
-    'Start a new chain with a full backup after this many incremental backups. Lower values keep restores fast, higher values mean fewer full backups. 50–500.',
+  SETTINGS_CHAIN_LIMIT_DESC: (min: number, max: number): string =>
+    `Start a new chain with a full backup after this many incremental backups. Lower values keep restores fast, higher values mean fewer full backups. ${min}–${max}.`,
   SETTINGS_CHAIN_LIMIT_INTEGER: 'Enter a whole number.',
   SETTINGS_QUIET_PERIOD: 'Quiet period after edits (minutes)',
   SETTINGS_STARTUP_GRACE: 'Startup grace period (minutes)',

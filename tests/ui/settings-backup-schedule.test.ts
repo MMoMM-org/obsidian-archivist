@@ -323,11 +323,19 @@ describe('renderBackupSchedule — chain limit field (F2)', () => {
   it('renders with label, description, bounds and the default value', () => {
     const field = chainLimitField();
     expect(field.key).toBe('schedule.chain_limit_incs');
-    expect(field.description).toBe(S.SETTINGS_CHAIN_LIMIT_DESC);
+    expect(field.description).toBe(S.SETTINGS_CHAIN_LIMIT_DESC(CHAIN_LIMIT_MIN, CHAIN_LIMIT_MAX));
     expect(field.value).toBe(CHAIN_LIMIT_DEFAULT);
     expect(field.value).toBe(200);
     expect(field.min).toBe(CHAIN_LIMIT_MIN);
     expect(field.max).toBe(CHAIN_LIMIT_MAX);
+  });
+
+  it('chain limit description states the CHAIN_LIMIT_MIN–CHAIN_LIMIT_MAX range', () => {
+    const field = chainLimitField();
+    expect(field.description).toBe(S.SETTINGS_CHAIN_LIMIT_DESC(CHAIN_LIMIT_MIN, CHAIN_LIMIT_MAX));
+    expect(field.description).toBe(
+      'Start a new chain with a full backup after this many incremental backups. Lower values keep restores fast, higher values mean fewer full backups. 50–500.',
+    );
   });
 
   it('shows the stored value, not the default', () => {

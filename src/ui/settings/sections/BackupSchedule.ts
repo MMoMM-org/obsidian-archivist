@@ -135,7 +135,7 @@ export function renderBackupSchedule(host: SectionHost, ctx: SettingsContext): v
     kind: 'number',
     key: 'schedule.chain_limit_incs',
     label: S.SETTINGS_CHAIN_LIMIT,
-    description: S.SETTINGS_CHAIN_LIMIT_DESC,
+    description: S.SETTINGS_CHAIN_LIMIT_DESC(CHAIN_LIMIT_MIN, CHAIN_LIMIT_MAX),
     value: settings.schedule.chain_limit_incs,
     min: CHAIN_LIMIT_MIN,
     max: CHAIN_LIMIT_MAX,

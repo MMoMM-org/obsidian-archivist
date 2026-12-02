@@ -163,7 +163,6 @@ function makeDeps(overrides?: Partial<BackupBrowserDeps>): BackupBrowserDeps {
 
   return {
     restoreService: defaultRestoreService,
-    manifestCache: defaultManifestCache,
     restoreOperations: defaultRestoreOperations,
     noticeCenter: defaultNoticeCenter,
     advisory: {

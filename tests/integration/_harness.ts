@@ -19,7 +19,15 @@ import type { PluginSettings } from '../../src/model/Settings';
 import { DEFAULT_SETTINGS } from '../../src/model/Settings';
 import type { LocalIndex } from '../../src/model/Index';
 import type { EventQueue as EventQueueData } from '../../src/model/QueueEntry';
-import { BackupService } from '../../src/services/BackupService';
+import { BackupService, type BackupRunResult, type ChainCorruptionInfo } from '../../src/services/BackupService';
+import {
+  bookRunSuccess,
+  createRunKindTracker,
+  startBackupRun,
+  type EffectiveRun,
+  type LastCommitTimes,
+} from '../../src/services/backupRunOutcome';
+import { S } from '../../src/ui/strings';
 import { DeviceCoordinator } from '../../src/services/DeviceCoordinator';
 import { SnapshotIndexStore } from '../../src/services/SnapshotIndexStore';
 import { RetentionService } from '../../src/services/RetentionService';
@@ -298,6 +306,17 @@ export interface Fixture {
   renameFile(from: string, to: string): void;
   triggerFull(): Promise<void>;
   triggerInc(): Promise<void>;
+  /**
+   * Runs the FSM's pending backup the way main.ts's BACKUP_RUNNING handler
+   * does: seeds the run-kind tracker, starts the run, books the effective
+   * kind into the FSM's last-commit times and calls onBackupSuccess. A
+   * failed run calls onBackupFailure and rethrows.
+   */
+  runPendingBackup(): Promise<{ run: EffectiveRun; result: BackupRunResult }>;
+  /** Last-commit times the FSM reads (getLastFullCommitAt / getLastIncCommitAt). */
+  readonly lastCommit: Readonly<LastCommitTimes>;
+  /** Every onChainCorruptionDetected call; each also raises the CHAIN_RECOVERY banner like main.ts. */
+  chainCorruptions: ChainCorruptionInfo[];
   // Path helpers for Dropbox assertions
   paths: {
     head(): string;
@@ -354,6 +373,12 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
   );
   await eventQueue.init();
 
+  // Late-bound like main.ts: the chain check reads the session-cached
+  // snapshot index of the ManifestCache built after BackupService.
+  const manifestCacheRef: { current: ManifestCache | null } = { current: null };
+  const runKind = createRunKindTracker();
+  const chainCorruptions: ChainCorruptionInfo[] = [];
+
   // Snapshot ids are minute-granular (#164): a same-type backup in the same
   // minute waits for the next one. Instead of sleeping, skip the backup
   // clock ahead; it still follows Date.now(), so fake timers keep working.
@@ -370,6 +395,14 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     eventQueue,
     vaultPrefix,
     vaultName,
+    listSnapshotEntries: () =>
+      manifestCacheRef.current?.listSnapshotsNewestFirst() ??
+      Promise.reject(new Error('manifest cache not wired')),
+    onChainCorruptionDetected: (info) => {
+      chainCorruptions.push(info);
+      noticeCenter.showPersistent('CHAIN_RECOVERY', S.CHAIN_RECOVERY_BANNER);
+    },
+    onRunKindResolved: (kind, reason) => runKind.resolve(kind, reason),
   });
 
   const gcService = new GCService({
@@ -428,6 +461,7 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
       : undefined,
   });
   cacheInvalidator.invalidate = () => manifestCache.invalidateIndex();
+  manifestCacheRef.current = manifestCache;
 
   const restoreService = new RestoreService({
     loader: manifestCache,
@@ -449,7 +483,7 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     logger,
   });
 
-  const lastCommit: { inc: number | null; full: number | null } = { inc: null, full: null };
+  const lastCommit: LastCommitTimes = { inc: null, full: null };
 
   const fsm = new SchedulerFSM({
     schedule: pluginStore.settings.schedule,
@@ -544,6 +578,30 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
       await runBackupWithCache(manifestCache, () => backupService.runIncremental(), logger);
       lastCommit.inc = Date.now();
     },
+
+    async runPendingBackup() {
+      const pending = fsm.getPendingBackup();
+      if (fsm.getState() !== 'BACKUP_RUNNING' || pending === null) {
+        throw new Error('runPendingBackup: the FSM has no backup running');
+      }
+      const startedAt = Date.now();
+      runKind.begin(pending);
+      let result: BackupRunResult;
+      try {
+        result = await runBackupWithCache(manifestCache, () => startBackupRun(backupService, pending), logger);
+      } catch (err) {
+        fsm.onBackupFailure();
+        throw err;
+      }
+      const success = bookRunSuccess({ tracked: runKind.current(), result, lastCommit, startedAt, now: Date.now() });
+      lastCommit.full = success.lastCommit.full;
+      lastCommit.inc = success.lastCommit.inc;
+      fsm.onBackupSuccess();
+      return { run: { kind: success.doneLog.kind, reason: success.doneLog.reason }, result };
+    },
+
+    lastCommit,
+    chainCorruptions,
 
     paths,
   };
