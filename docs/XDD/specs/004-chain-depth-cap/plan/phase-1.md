@@ -1,6 +1,6 @@
 ---
 title: "Phase 1: Building blocks"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 1
 ---
@@ -36,7 +36,7 @@ phase: 1
 
 Establishes the new setting, the length-agnostic chain check, the measured index download and the scheduler's reason codes — the pieces Phase 2 and 3 compose.
 
-- [ ] **T1.1 Chain limit setting (model + migration 1.2)** `[activity: domain-modeling]` `[parallel: true]`
+- [x] **T1.1 Chain limit setting (model + migration 1.2)** `[activity: domain-modeling]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/Data Storage Changes]` `[ref: SDD/ADR-5]`; `tests/model/settings.test.ts`
   2. Test (`tests/model/settings.test.ts`):
@@ -49,10 +49,10 @@ Establishes the new setting, the length-agnostic chain check, the measured index
   3. Implement: `src/model/Settings.ts` — `SettingsSchemaVersion` adds `'1.2'` (and `KNOWN_VERSIONS`, L243); `CHAIN_LIMIT_MIN = 50`, `CHAIN_LIMIT_MAX = 500`, `CHAIN_LIMIT_DEFAULT = 200`; field in `ScheduleSettings` + defaults; migration 1.1 → 1.2; guard; `normalizeChainLimit()` applied in `parseSettings` after migrations, before the guard. Leave the control-key assertion for T3.2.
   4. Validate: settings tests pass; typecheck (fix compile errors in fixtures that build `ScheduleSettings` literals)
   5. Success:
-     - [ ] Upgrading users get 200 without losing settings `[ref: PRD/F2 AC1]`
-     - [ ] Invalid stored value → 200 `[ref: PRD/Detailed Feature Specifications — edge case invalid limit]`
+     - [x] Upgrading users get 200 without losing settings `[ref: PRD/F2 AC1]`
+     - [x] Invalid stored value → 200 `[ref: PRD/Detailed Feature Specifications — edge case invalid limit]`
 
-- [ ] **T1.2 ChainCheck module** `[activity: backend-domain]` `[parallel: true]`
+- [x] **T1.2 ChainCheck module** `[activity: backend-domain]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/Implementation Examples — Chain check core (pure)]` `[ref: SDD/Internal API Changes — ChainCheck]` `[ref: SDD/Error Handling]`; current `walkChainToFull` (BackupService.ts L892-980) for the per-link download semantics it replaces; `StartupRecovery.listSnapshotsDir` (L196-204) for listing/filter pattern
   2. Test (`tests/services/chain-check.test.ts`):
@@ -64,11 +64,11 @@ Establishes the new setting, the length-agnostic chain check, the measured index
   3. Implement: `src/services/ChainCheck.ts` with file-level "why" comment, `checkChainCore` (pure, returns `ChainCheckStep`), `checkChain` (I/O wrapper, returns `{result, stats}`), exported `ChainCheckResult`, `ChainCheckStep`, `ChainCheckStats`, `ChainDamageReason`, `CHAIN_CHECK_MAX_DEPTH = 10_000`
   4. Validate: tests pass; lint; typecheck
   5. Success:
-     - [ ] Intact chains of any length are `intact`/`too_long`, never `damaged` `[ref: PRD/F3 AC1, AC2]`
-     - [ ] Missing / looping / null-parent links are `damaged` `[ref: PRD/F3 AC3]`
-     - [ ] 1 `listFolder` call, 0 downloads for a complete 500-INC chain `[ref: SDD/Quality Requirements]`
+     - [x] Intact chains of any length are `intact`/`too_long`, never `damaged` `[ref: PRD/F3 AC1, AC2]`
+     - [x] Missing / looping / null-parent links are `damaged` `[ref: PRD/F3 AC3]`
+     - [x] 1 `listFolder` call, 0 downloads for a complete 500-INC chain `[ref: SDD/Quality Requirements]`
 
-- [ ] **T1.3 Measured snapshot-index download** `[activity: backend-infra]` `[parallel: true]`
+- [x] **T1.3 Measured snapshot-index download** `[activity: backend-infra]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/Internal API Changes — DropboxClient]` `[ref: SDD/Implementation Gotchas — parse inside runOp; LazyDropboxProxy; optional reader method]`; `tests/services/manifest-cache.test.ts` (`logged()` helper L170-172, `snapshot_index_loaded` assertions L1378-1389); `src/main.ts` `LazyDropboxProxy` (L75-114)
   2. Test:
@@ -78,9 +78,9 @@ Establishes the new setting, the length-agnostic chain check, the measured index
   3. Implement: `DropboxClient.downloadJsonMeasured` (parse inside `runOp`), `downloadJson` delegates to it; `DropboxReader.downloadJsonMeasured?` optional; `fetchSnapshotIndex` uses it when present, else `downloadJson`; **add the forwarder to `LazyDropboxProxy` in `src/main.ts`** (the `as unknown as DropboxClient` cast hides a missing method from typecheck)
   4. Validate: tests pass; lint; typecheck
   5. Success:
-     - [ ] Index line reports bytes, transfer-only download time and parse+validate time `[ref: PRD/F8 AC2, AC3]`
+     - [x] Index line reports bytes, transfer-only download time and parse+validate time `[ref: PRD/F8 AC2, AC3]`
 
-- [ ] **T1.4 Scheduler reasons and decision line** `[activity: backend-domain]` `[parallel: true]`
+- [x] **T1.4 Scheduler reasons and decision line** `[activity: backend-domain]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/Complex Logic]` `[ref: SDD/ADR-6, ADR-7]` `[ref: SDD/Implementation Gotchas — full_decision memo]`; `tests/services/scheduler-fsm.test.ts`
   2. Test (`tests/services/scheduler-fsm.test.ts`):
@@ -90,9 +90,9 @@ Establishes the new setting, the length-agnostic chain check, the measured index
   3. Implement: `src/model/FullReason.ts` (`FullReason`, `FsmFullReason`, file-level comment); `src/services/SchedulerFSM.ts` — `PendingBackup` uses `FsmFullReason`, `overdueStatus()`, decision memo keyed `decision:reason:last_full_at`
   4. Validate: all scheduler tests pass (existing + new); lint; typecheck
   5. Success:
-     - [ ] Decision changes logged once, unchanged decisions silent `[ref: PRD/F6 AC1, AC2, AC3]`
-     - [ ] "Force full backup now" reports `manual` `[ref: PRD/F7 AC1]`
+     - [x] Decision changes logged once, unchanged decisions silent `[ref: PRD/F6 AC1, AC2, AC3]`
+     - [x] "Force full backup now" reports `manual` `[ref: PRD/F7 AC1]`
 
-- [ ] **T1.5 Phase Validation** `[activity: validate]`
+- [x] **T1.5 Phase Validation** `[activity: validate]`
 
   - Run `npm test`, `npm run typecheck`, `npm run lint`. Verify against SDD Internal API Changes and PRD ACs listed above. No behaviour change visible to users yet except the migrated setting.
