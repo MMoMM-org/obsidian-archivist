@@ -5,9 +5,9 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-02 |
-| **Current Phase** | PLAN |
-| **Decomposition tier** | {{DECOMPOSITION_TIER}} |
-| **Model tier** | {{MODEL_TIER}} |
+| **Current Phase** | Ready |
+| **Decomposition tier** | Incremental |
+| **Model tier** | hard |
 | **Last Updated** | 2026-12-02 |
 
 ## Documents
@@ -16,7 +16,7 @@
 |----------|--------|-------|
 | requirements.md | completed | 8 features, 26 acceptance criteria |
 | solution.md | completed | ADR-1…ADR-8 confirmed |
-| plan/ | pending | |
+| plan/ | completed | 4 phases, 15 tasks |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
 
@@ -41,6 +41,12 @@
 | 2026-12-02 | ADR-5: `schedule.chain_limit_incs` default 200, range 50–500 (settings schema 1.2) | ~32 INCs per writing day → covers a normal week between weekly FULLs; restore reads ≤ 201 manifests. |
 | 2026-12-02 | ADR-6: scheduled FULL slots unaffected by chain-limit FULLs | Predictable schedule, no new scheduler rule. |
 | 2026-12-02 | ADR-3, ADR-4, ADR-7, ADR-8 confirmed; SDD complete | In-memory chain length in BackupService; effective run kind flows back to main.ts; five FULL reasons; diagnostics placement and privacy-safe `backup_failed`. |
+| 2026-12-02 | Decomposition tier: Incremental | Classifier recommended Incremental (change_type=fix, 5 Must-Have features, 26 acceptance criteria, 1 new component ChainCheck). Accepted. |
+| 2026-12-02 | Model tier: hard (override) | Classifier recommended frontier (novel_pattern=true for "pure core + thin I/O wrapper", high_risks=2). User chose hard because the pattern is standard, only new to this repo. |
+| 2026-12-02 | Spec validation (consistency/coverage + code alignment): 6 FAIL, 25 WARN, all addressed in PRD/SDD/plan | Key fixes: chain-limit promotion after the empty-queue short-circuits (manual "Back up now" has no queue check); `LazyDropboxProxy` must forward `downloadJsonMeasured` (cast hides it from typecheck); integer `validate` on the settings field; FSM decision key includes `last_full_at`; third `runFull` delegation (`parentId === null`) moved up; optional `DropboxReader.downloadJsonMeasured`; listing-free fallback keeps existing fakes; extra docs and tests named. |
+| 2026-12-02 | BackupService bootstrap FULL uses reason `catchup`; `FullReason` defined in `src/model/FullReason.ts` | Matches the FSM's fresh-install catch-up; one shared type created in Phase 1 so the FSM task does not depend on Phase 2. |
+| 2026-12-02 | PRD F6 AC1: chain-limit decision logged as `chain_limit_reached` by BackupService, not in `full_decision` | Follows ADR-3 (decision taken in BackupService); PRD AC reworded accordingly. |
+| 2026-12-02 | PRD Could-have "chain limit in Diagnostics" deferred | No task in this spec; revisit with #178. |
 
 ## Context
 

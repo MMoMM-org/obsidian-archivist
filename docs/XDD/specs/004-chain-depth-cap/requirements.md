@@ -100,7 +100,7 @@ Diagnosing this took longer than necessary because the diagnostic log does not s
 ### Primary User Journey: A long week of writing
 1. **Awareness:** The user edits notes all week. Today they would see the false "chain incomplete" banner after about a day and wonder whether their backups are broken.
 2. **Consideration:** The user wants backups to keep up with their edits without making restores slow; they keep the default schedule or adjust the incremental interval.
-3. **Adoption:** Nothing to adopt: the chain limit has a sensible default. A user who edits heavily or wants fewer FULLs can change it in the backup schedule settings.
+3. **Adoption:** Nothing to adopt: the chain limit has a default (200 INCs, see solution.md ADR-5). A user who edits heavily or wants fewer FULLs can change it in the backup schedule settings.
 4. **Usage:** When the chain reaches the limit, Archivist runs a full backup at the next backup opportunity instead of another incremental one. The success notice says "full backup". No warning banner appears.
 5. **Retention:** Restores and the Backup Browser stay as fast on Friday as on Monday; the banner only appears for real damage.
 
@@ -161,7 +161,7 @@ A manifest is missing on Dropbox or a link is unreadable. Archivist still shows 
 #### Feature 6: Scheduler decisions in the diagnostic log
 - **User Story:** As the maintainer, I want the diagnostic log to state why the scheduler did or did not start a full backup, so that I can explain missed or surprising FULLs.
 - **Acceptance Criteria (Gherkin Format):**
-  - [ ] Given Diagnostic logging is on, When the scheduler's FULL decision changes (for example from "not yet due" to "due"), Then one line records the decision, the reason (not yet due, skipped cycle, inside the preflight lead, due, catch-up, chain limit), the last FULL time and the next planned slot
+  - [ ] Given Diagnostic logging is on, When the scheduler's FULL decision changes (for example from "not yet due" to "due"), Then one line records the decision, the reason (not yet due, skipped cycle, inside the preflight lead, due, catch-up), the last FULL time and the next planned slot; reaching the chain limit is logged as its own line where that decision is taken (solution.md ADR-3)
   - [ ] Given Diagnostic logging is on and nothing changes, When the scheduler checks again a minute later, Then no new line is written
   - [ ] Given Diagnostic logging is off, When the scheduler decides, Then nothing is written
 
@@ -185,7 +185,7 @@ A manifest is missing on Dropbox or a link is unreadable. Archivist still shows 
 
 ### Won't Have (This Phase)
 
-- **Remembering which links were already checked** (a persisted "verified up to here" marker). With chains bounded by the limit, the start-up check stays cheap enough; revisit if #141-style timing shows the walk is still slow.
+- **Remembering which links were already checked** (a persisted "verified up to here" marker). The start-up check no longer downloads per link (solution.md ADR-2: one folder listing), so its cost does not grow with chain length.
 - **Deriving the limit automatically from the schedule.** The user sets it directly.
 - **Reading several chain links in parallel during restore.** Bounded chains address the latency; parallel reads are a separate performance topic.
 - **A persistent log file or log export.** Logs stay console-only by design (privacy).
@@ -244,9 +244,9 @@ All tracking is local diagnostic logging only (console, gated by **Advanced → 
 |-------|------------|---------|
 | FULL decision changed | decision, reason, last FULL time, next planned slot | Explain why a FULL did or did not start (Feature 6) |
 | FULL started | reason (scheduled / catch-up / manual / chain limit / chain repair), chain length at start | Verify chain-limit FULLs fire at the limit and damage FULLs only on damage (Features 1, 3, 7) |
-| FULL phase reached | phase, counts so far, elapsed time | Tell slow from stuck (Feature 7) |
+| FULL phase reached | phase, item count of the phase, elapsed time | Tell slow from stuck (Feature 7) |
 | FULL committed / failed | snapshot id or error code, total duration | Measure FULL cost to tune the default limit (Features 2, 7) |
-| Chain check done (exists) | depth, result, duration | Confirm no false damage (Feature 3) |
+| Chain check done (renamed from `chain_walk_done`) | length, result, duration | Confirm no false damage (Feature 3) |
 | Restore chain loaded (exists) | chain length, duration | Confirm restore reads stay bounded (Feature 1) |
 | Snapshot list shown | row count, duration | Browser responsiveness (Feature 8) |
 | Snapshot index loaded (extended) | size in bytes, download time, parse time, snapshot count | Confirm or rule out index size as a cause (Feature 8) |
@@ -267,7 +267,7 @@ All tracking is local diagnostic logging only (console, gated by **Advanced → 
 - Most users keep the default schedule (weekly FULL, 15-minute INCs).
 - A FULL of a large vault costs tens of minutes (~40 minutes for ~6k files observed), so the default limit must not cause FULLs many times a day.
 - Reading one chain link during restore costs roughly a local read plus parse when cached, or one Dropbox round-trip (~200 ms) when not; restore cost grows linearly with chain length.
-- The local snapshot index is available and accurate enough to count the chain length without contacting Dropbox.
+- The snapshot index (already loaded per session for the Backup Browser) holds the parent link of every snapshot, so the chain can be walked without downloading manifests; whether each manifest exists is still confirmed against Dropbox with one folder listing (solution.md ADR-2).
 
 ## Risks and Mitigations
 
@@ -284,8 +284,8 @@ All tracking is local diagnostic logging only (console, gated by **Advanced → 
 
 - [x] Should length be treated as damage? → No (decided 2026-12-02).
 - [x] Fixed constant or user setting? → User setting; default and range in the SDD (decided 2026-12-02).
-- [ ] When a chain-limit FULL ran shortly before the regular scheduled FULL slot, does the scheduled FULL still run? (to decide in the SDD; default assumption: yes, the schedule is unchanged)
-- [ ] Default value and allowed range of the chain limit (SDD, from FULL cost versus restore cost).
+- [x] When a chain-limit FULL ran shortly before the regular scheduled FULL slot, does the scheduled FULL still run? → Yes, schedule unchanged (solution.md ADR-6).
+- [x] Default value and allowed range of the chain limit → 200, 50–500 (solution.md ADR-5).
 
 ---
 

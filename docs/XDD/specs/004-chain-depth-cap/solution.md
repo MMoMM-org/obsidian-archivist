@@ -73,7 +73,7 @@ version: "1.0"
 
 ## Constraints
 
-- **CON-1 Privacy (MiYo constitution L1/L2, spec 001 solution.md:1267-1273):** default-mode logs carry no paths, hashes, content, fingerprinting counts or verbatim error messages. New detail is `debug` only (emitted only with **Advanced → Diagnostic logging** on). Two levels only: `info` for user-facing lifecycle, `debug` for everything else (troubleshooting.md:24). Logs stay console-only.
+- **CON-1 Privacy (MiYo constitution L1/L2, spec 001 solution.md:1267-1273):** default-mode logs carry no paths, hashes, content, fingerprinting counts or verbatim error messages. New log lines are `debug` only (emitted only with **Advanced → Diagnostic logging** on); existing `info`/`warn`/`error` lines may gain only codes, kind, reason, ids and durations, never new detail (troubleshooting.md:24 two-level rule for new lines). Logs stay console-only.
 - **CON-2 Main thread (constitution L1 Performance):** counting the chain and checking it must not download manifests per link; chain arithmetic is O(chain length) in memory.
 - **CON-3 Backward compatibility:** existing remote layouts, `snapshot_index.json`, local `index.json` and `data.json` keep working. Settings change goes through the registered migration chain (`SETTINGS_MIGRATIONS`, ROB-006).
 - **CON-4 FULL cost unchanged in this spec:** a FULL re-uploads every unique blob (`collectNewBlobs` + `uploadBlob` with `mode: 'overwrite'`, BackupService.ts:1014-1048). Making FULLs skip blobs already on Dropbox is a separate issue (decided 2026-12-02); the default chain limit is chosen with today's FULL cost.
@@ -277,6 +277,7 @@ graph LR
 
 | Component | Responsibility in this spec | PRD features owned |
 |---|---|---|
+| FullReason types (`src/model/FullReason.ts`, new) | Single definition of FULL reasons | F7 (vocabulary) |
 | Settings model (`src/model/Settings.ts`) | `schedule.chain_limit_incs` field, default, guard, migration 1.1 → 1.2 | F2 (storage, validation of persisted value) |
 | BackupSchedule section (`src/ui/settings/sections/BackupSchedule.ts`) | Number field with range 50–500 and description | F2 (UI, rejection of out-of-range input) |
 | ChainCheck (`src/services/ChainCheck.ts`, new) | Listing-based, length-agnostic chain verification; pure walk over index entries + existing-id set | F3 |
@@ -293,6 +294,7 @@ graph LR
 ```
 src/
 ├── model/
+│   ├── FullReason.ts               # NEW: FullReason / FsmFullReason types (ADR-7)
 │   └── Settings.ts                 # MODIFY: ScheduleSettings.chain_limit_incs, default 200, guard, migration 1.1→1.2, CHAIN_LIMIT_MIN/MAX
 ├── services/
 │   ├── ChainCheck.ts               # NEW: checkChain() — listing + index based chain verification (pure core + thin I/O wrapper)
@@ -305,10 +307,13 @@ src/
 │   ├── BackupBrowserView.ts        # MODIFY: optional logger + clock in deps; browser_snapshots_rendered
 │   ├── settings/sections/BackupSchedule.ts  # MODIFY: chain limit number field
 │   └── strings.ts                  # MODIFY: setting label + description
-└── main.ts                         # MODIFY: wire listSnapshotEntries + logger; book effective kind; backup_failed payloads
+└── main.ts                         # MODIFY: wire listSnapshotEntries + logger (BackupService, BackupBrowserView); book effective kind; backup_failed payloads; LazyDropboxProxy forwarder
 docs/
 ├── settings-reference.md           # MODIFY: chain limit setting; fix L22-24 claim
+├── configuration.md                # MODIFY: Backup schedule table (L22-34) gains the setting
+├── architecture-overview.md        # MODIFY: L72-73 — corrupt manifest content is caught on read, not at start-up
 ├── troubleshooting.md              # MODIFY: new log lines; banner now means real damage only
+├── troubleshooting/dropbox-corruption.md  # MODIFY: L45-50 backup_failed example without message
 └── CHANGELOG via semantic-release  # (automatic)
 tests/
 ├── services/chain-check.test.ts    # NEW
@@ -374,8 +379,10 @@ BackupService:
         # fired once per run, before work starts, so main.ts can attribute a failure correctly
     CHANGE onChainCorruptionDetected info: ADD reason: ChainDamageReason
 
+# src/model/FullReason.ts (new, Phase 1) — single definition shared by FSM and BackupService
 FullReason = 'scheduled' | 'catchup' | 'manual' | 'chain_limit' | 'chain_repair'
-ChainDamageReason = 'missing_manifest' | 'cycle' | 'invalid_schema'
+FsmFullReason = Extract<FullReason, 'scheduled' | 'catchup' | 'manual'>
+ChainDamageReason = 'missing_manifest' | 'cycle' | 'invalid_schema'   # exported from ChainCheck.ts
 
 ChainCheck (new module):
   checkChainCore(input: {
@@ -383,8 +390,10 @@ ChainCheck (new module):
     entries: ReadonlyMap<string, { type: 'full' | 'inc'; parent_id: string | null }>
     existingIds: ReadonlySet<string>
     maxDepth: number                     # loop guard, CHAIN_CHECK_MAX_DEPTH = 10_000
-  }): ChainCheckResult | { needsManifest: string; depthSoFar: number; ... }   # pure
-  checkChain(deps: { dropbox, vaultPrefix, listSnapshotEntries?, logger }, startId): Promise<ChainCheckResult>
+  }): ChainCheckStep   # pure
+  ChainCheckStep = ChainCheckResult | { status: 'needs_manifest'; id: string; incsSoFar: number }
+  checkChain(deps: { dropbox, vaultPrefix, listSnapshotEntries? }, startId): Promise<{ result: ChainCheckResult; stats: ChainCheckStats }>
+  ChainCheckStats = { list_calls: number; manifest_downloads: number }   # list_calls counts DropboxClient.listFolder calls (it paginates internally)
   ChainCheckResult =
     | { status: 'intact'; length: number }          # length = INCs from startId to its FULL
     | { status: 'too_long'; lengthAtLeast: number }  # loop guard hit; NOT damage
@@ -420,7 +429,10 @@ ENTITY: BackupService runtime state (MODIFIED, in memory only)
 
 ENTITY: SchedulerFSM runtime state (MODIFIED, in memory only)
   FIELDS:
-    lastFullDecision: string | null  // `${decision}:${reason}` of the last logged decision
+    lastFullDecision: string | null  // `${decision}:${reason}:${last_full_at}` of the last logged decision.
+                                     // last_full_at in the key means any FULL booked by main.ts (incl.
+                                     // chain_limit / chain_repair, which the FSM never sees as pending)
+                                     // changes the key, so the next decision is logged without a reset hook.
 ```
 
 #### Integration Points
@@ -474,7 +486,12 @@ export function checkChainCore(input: ChainCheckInput): ChainCheckStep {
 }
 ```
 
-The I/O wrapper `checkChain` lists `snapshots/` once (ids = file names without `.json`), loads entries via `listSnapshotEntries` (when absent — tests, early start — it falls back to the old per-link download), and resolves each `needs_manifest` step by downloading that single manifest (as today) and inserting it into the entry map before resuming. A listing failure other than `PATH_NOT_FOUND` propagates (run fails, check retried next INC — same as today's download errors).
+The I/O wrapper `checkChain`:
+
+- **With `listSnapshotEntries`** (production): lists `snapshots/` once via `DropboxClient.listFolder` (filter `tag === 'file' && path.endsWith('.json')`; ids = base names without `.json`, compared **case-insensitively** because `listFolder` returns `path_display`), loads the index entries, runs the core, and resolves each `needs_manifest` step by downloading that single manifest and inserting it into the entry map before resuming. A downloaded manifest that is `PATH_NOT_FOUND` → `damaged missing_manifest`.
+- **Without `listSnapshotEntries`** (tests, wiring absent): does **not** list; walks link by link with downloads exactly as today (existence = download succeeds), minus the length cap. Existing test fakes without `listFolder` keep working.
+- Listing `PATH_NOT_FOUND` → empty id set → the start id is missing → `damaged missing_manifest` (banner + `chain_repair` FULL): a missing `snapshots/` folder with a local index is real damage. Any other listing or download error propagates (run fails as transient; the check is retried on the next INC — same as today).
+- Damage located beyond the 10 000-link loop guard is reported as `too_long`, not detected at start-up; it is caught when that manifest is read (ManifestCache validation). Unreachable in practice: the highest limit is 500.
 
 **Traced walkthrough** (limit 200, ids shortened):
 
@@ -485,11 +502,14 @@ The I/O wrapper `checkChain` lists `snapshots/` once (ids = file names without `
 | Missing manifest | i3→i2→i1→F | {i3,i1,F} | damaged missing_manifest, missingId i2, referrer i3 → banner + chain_repair FULL |
 | Cycle | i2→inc,i1; i1→inc,i2 | {i2,i1} | damaged cycle |
 | Stale index | i4 absent from entries; i4 exists | {i4,i3,…} | needs_manifest i4 → download → parent i3 → continue |
+| Damage inside a long chain | 670 INCs → F, link at depth 400 absent | all but that link | damaged missing_manifest → damage wins: banner + chain_repair FULL |
+| Boundary | exactly 10 000 INCs → F | all present | too_long, lengthAtLeast 10 000 (guard checked before the FULL test; harmless) |
 
 #### Example: Chain-limit promotion in runIncremental
 
 ```typescript
-// after the (once-per-session) chain check, before loading the queue
+// after the empty-queue and empty-after-reconcile short-circuits (BackupService.ts ~L620-630),
+// before progress.start({ kind: 'inc' }) (~L640)
 const limit = settings.schedule.chain_limit_incs;
 if (this.chainLength !== null && this.chainLength >= limit) {
   this.logger.debug('chain_limit_reached', { chain_length: this.chainLength, limit });
@@ -497,7 +517,14 @@ if (this.chainLength !== null && this.chainLength >= limit) {
 }
 ```
 
-Placement detail: the promotion is evaluated only when `runIncremental` is called, i.e. only when the FSM saw pending changes and the INC batch window elapsed — so "no changes → no FULL" (PRD edge case) holds without extra code. A failed chain-limit FULL leaves `chainLength` unchanged, so the next INC attempt is again a FULL (F1 AC5). A lowered limit applies on the next run because settings are re-read per run (F2 AC4).
+Placement detail: the promotion sits **after** the two "nothing to back up" short-circuits, so an empty queue never starts a chain-limit FULL — including a manual "Back up now" (`triggerBackupNow('inc')` enters BACKUP_RUNNING without a queue check). It sits **before** `progress.start({kind:'inc'})` so `runFull` owns progress start/end alone.
+
+**Kind resolution order in `runIncremental`** (each FULL path calls `onRunKindResolved` exactly once, before any progress/upload):
+1. Local index `null`, **or** index present with both `last_inc_snapshot_id` and `last_full_snapshot_id` null (today's `parentId === null` delegation at ~L690-695, moved up here) → FULL, reason `catchup` (first backup; matches the FSM's `catchup_flagged_fresh_install`).
+2. Once-per-session chain check → `damaged` → banner + FULL, reason `chain_repair`.
+3. Empty-queue / empty-after-reconcile short-circuits → return `{kind:'inc', filesWritten:0}` (no `onRunKindResolved` needed: nothing can fail after it).
+4. `chainLength ≥ limit` → FULL, reason `chain_limit`.
+5. Otherwise `onRunKindResolved('inc', null)` and the INC proceeds. A failed chain-limit FULL leaves `chainLength` unchanged, so the next INC attempt is again a FULL (F1 AC5). A lowered limit applies on the next run because settings are re-read per run (F2 AC4).
 
 #### Test Examples as Interface Documentation
 
@@ -545,13 +572,16 @@ sequenceDiagram
     Main->>FSM: onBackupSuccess()
 ```
 
+**Scheduled FULL due when the limit is reached:** the FSM's tick picks the scheduled FULL first (step 2 before step 4), so `main.ts` calls `runFull({reason:'scheduled'})` directly — one FULL, reason `scheduled`; `chainLength` resets to 0, no chain-limit FULL follows.
+
 ### Error Handling
 
 | Situation | Behaviour | Log |
 |---|---|---|
-| Chain damaged (missing / cycle / invalid_schema) | Banner `CHAIN_RECOVERY` (unchanged copy) + `runFull({reason:'chain_repair'})` | `warn dropbox_chain_broken_falling_back_to_full` (unchanged, now always a real break) |
+| Chain damaged (missing / cycle / invalid_schema) | Banner `CHAIN_RECOVERY` (unchanged copy) + `runFull({reason:'chain_repair'})` | `warn dropbox_chain_broken_falling_back_to_full` — existing fields, `reason` now only ever a damage reason |
+| `snapshots/` folder missing (listing `PATH_NOT_FOUND`) | Treated as `damaged missing_manifest` | as above |
 | Chain `too_long` (loop guard 10 000) | No banner, no warn; `chainLength = lengthAtLeast` → chain-limit FULL | `debug chain_check_done` |
-| Listing / download network error during check | Propagates; run fails as transient; check retried next INC | `error backup_failed` (privacy-safe) |
+| Listing / download network error during check | Propagates before `onRunKindResolved`; `main.ts` attributes the failure to the FSM's pending kind and reason (`inc`, `null`); check retried next INC | `error backup_failed {kind:'inc', reason:null, …}` (privacy-safe) |
 | FULL fails (any reason) | Existing failure handling; kind/reason from `onRunKindResolved` | `error backup_failed {code, kind, reason, ms, permanent}` + `debug backup_failed_detail {code, message, stack}` + `debug full_failed {reason, code, ms}` |
 | Permanent ConfigError | Unchanged (BLOCKED), now without message/stack at `error` | as above, `permanent: true` |
 | Invalid stored `chain_limit_incs` | Default 200 | none |
@@ -620,7 +650,7 @@ One new row in **Settings → Backup schedule**, after the incremental interval:
 ```
 
 - Sentence case (obsidianmd rule); strings in `src/ui/strings.ts`.
-- Out-of-range or non-numeric input: the declarative number field's existing min/max handling rejects it; the stored value stays unchanged (F2 AC3).
+- Out-of-range or non-numeric input: the declarative host rejects NaN and values outside `min`/`max` (DefinitionBuilderHost.ts:120-131) but **not** non-integers, so the field also passes `validate: (n) => Number.isInteger(n) ? null : S.SETTINGS_CHAIN_LIMIT_INTEGER` (sentence-case message in `strings.ts`). The stored value stays unchanged (F2 AC3).
 - No new banner. Existing `CHAIN_RECOVERY` copy is unchanged and now only appears for real damage.
 - Success toast for any FULL uses the existing `{ type: 'full' }` copy.
 
@@ -668,7 +698,7 @@ Not applicable.
 - [x] **ADR-5 Chain limit default 200, range 50–500, as a schedule setting (schema 1.2)**
   - Choice: `schedule.chain_limit_incs`, integer 50–500, default 200.
   - Rationale: ~32 INCs per 8-hour writing day at 15 min → 200 covers a normal week between weekly FULLs, so the limit rarely fires with today's expensive FULL (CON-4); a restore reads ≤ 201 manifests (local when cached, ~40 s cold worst case).
-  - Trade-offs: cold restores from a 200-link chain remain slow-ish; revisit default when FULLs become cheap.
+  - Trade-offs: a cold restore from a 200-link chain still costs ≈ 40 s of sequential downloads; revisit default when FULLs become cheap.
   - User confirmed: **Yes (2026-12-02)**
 
 - [x] **ADR-6 Scheduled FULL slots unaffected by chain-limit FULLs**
@@ -678,9 +708,9 @@ Not applicable.
   - User confirmed: **Yes (2026-12-02)**
 
 - [x] **ADR-7 FULL reasons: `scheduled | catchup | manual | chain_limit | chain_repair`**
-  - Choice: FSM owns the first three (`triggerBackupNow('full')` → `manual`); BackupService owns the last two.
+  - Choice: FSM owns `scheduled`, `catchup`, `manual` (`triggerBackupNow('full')` → `manual`); BackupService owns `chain_limit`, `chain_repair`, and uses `catchup` for its first-backup bootstrap (no local index / no parent), matching the FSM's fresh-install catch-up.
   - Rationale: each reason is set where the decision is taken; F7 needs all five.
-  - Trade-offs: reason type is shared between FSM (subset) and BackupService (full union) — exported once from BackupService's types.
+  - Trade-offs: the type is shared — defined once in `src/model/FullReason.ts` (Phase 1), FSM uses the `FsmFullReason` subset.
   - User confirmed: **Yes (2026-12-02)**
 
 - [x] **ADR-8 Diagnostics placement and privacy-safe failures**
@@ -689,10 +719,12 @@ Not applicable.
   - Trade-offs: one renamed debug event (`chain_walk_done` → `chain_check_done`) since the mechanism changed.
   - User confirmed: **Yes (2026-12-02)**
 
+**Deferred:** PRD Could-have "chain limit in Diagnostics" is not implemented in this spec (no task); revisit with #178.
+
 ## Quality Requirements
 
-- **Performance:** start-up chain check for a 500-INC chain completes with ≤ 3 Dropbox list calls and 0 manifest downloads when the index is complete (unit test counts calls on the fake). Chain arithmetic for 10 000 entries < 50 ms in a unit test (not a gating perf test).
-- **Correctness:** no restore after a chain-limit FULL reads more than `chain_limit_incs + 1` manifests (property test over seeded chains).
+- **Performance:** start-up chain check for a 500-INC chain makes exactly 1 `listFolder` call and 0 manifest downloads when the index is complete (unit test counts calls on the fake). Chain arithmetic is a single pass over the entries with no I/O (structural, verified by the pure core's signature; no timing assertion — perf tests never gate).
+- **Correctness:** after a chain-limit FULL, a restore of any later version reads at most `chain_limit_incs + 1` manifests (integration test, parameterised over limits 50 and 200).
 - **Privacy:** with Diagnostic logging off, no `error`/`warn`/`info` line produced by a failed backup contains `message`, `stack` or a value matching a vault path (test with a path-bearing error).
 - **Reliability:** damage detection unchanged — tests for missing, cycle, invalid_schema still raise the banner and run a `chain_repair` FULL.
 - **Usability:** setting rejects values outside 50–500 and non-integers.
@@ -732,7 +764,7 @@ Not applicable.
 
 **F7 FULL lifecycle**
 - [ ] WHEN a FULL starts, THE SYSTEM SHALL emit `debug full_started {reason, chain_length}` with reason ∈ the five FullReasons; "Force full backup now" yields `manual` (F7 AC1)
-- [ ] WHEN a FULL enters reading / uploading / committing, THE SYSTEM SHALL emit `debug full_phase {phase, total, ms}` (F7 AC2)
+- [ ] WHEN a FULL enters reading / uploading / committing, THE SYSTEM SHALL emit `debug full_phase {phase, total, ms}` where `total` is the item count of that phase (files to read, blobs to upload, 1 commit) and `ms` the time since the FULL started (F7 AC2)
 - [ ] WHEN a FULL commits or fails, THE SYSTEM SHALL emit `debug full_committed {snapshot_id, file_count, blob_count, ms}` or `debug full_failed {reason, code, ms}` (F7 AC3)
 
 **F8 Browser + index**
@@ -744,12 +776,12 @@ Not applicable.
 ### Known Technical Issues
 
 - A FULL re-uploads all blobs (CON-4) — tracked separately in #178.
-- `seedChain` test helper builds ids that break above ~1 440 INCs (hour field overflow) — tests needing longer chains must extend it.
+- `seedChain` test helper (backup-service.test.ts:2194-2220) builds ids with day = 25 + ⌊i/60⌋, hour = ⌊i/60⌋: hours ≥ 24 are semantically wrong from i ≥ 1 440 and ids fail `SNAPSHOT_ID_RE` from i ≥ 4 500 — rewrite it for long-chain and loop-guard tests.
 - `lastCommitRef` is only hydrated from `index.json` at load; the booking fix covers the in-session gap.
 
 ### Technical Debt
 
-- `CHAIN_WALK_MAX_DEPTH` / `CHAIN_WALK_DEPTH_WARN` and their comments become obsolete; remove them together with the old walk (keep the per-link download only as the `needs_manifest` fallback).
+- `CHAIN_WALK_MAX_DEPTH` / `CHAIN_WALK_DEPTH_WARN` and their comments become obsolete; remove them together with the old walk and its `warn dropbox_chain_walk_depth_high` line (required for F3 AC1 "no warn"); keep the per-link download only as the `needs_manifest` / no-`listSnapshotEntries` fallback.
 - `docs/settings-reference.md:22-24` claim is corrected.
 - `PendingBackup` reason for manual runs was mislabeled `scheduled` — fixed by ADR-7.
 
@@ -760,8 +792,12 @@ Not applicable.
 - `downloadJson` parses inside `runOp` so a JSON `SyntaxError` is classified as corruption; `downloadJsonMeasured` must keep parsing inside `runOp`.
 - `listSnapshotEntries` comes from ManifestCache, which `main.ts` constructs after BackupService (L529 vs L426) — wire it as a lazy closure over a `let` / ref.
 - A `snapshots/` listing may include non-`.json` files or folders — filter `tag === 'file' && path.endsWith('.json')` as StartupRecovery does.
-- FSM `full_decision` must not fire on every tick: compare against the last logged pair, and reset the memo on `onBackupSuccess` of a FULL so the next decision is logged.
-- Existing tests asserting `chain_walk_done` and `depth_exceeded` must be rewritten, not deleted: their intent (long chain → FULL, missing → banner) carries over.
+- FSM `full_decision` must not fire on every tick: compare against the last logged key, which includes `last_full_at` (see Application Data Models) — no reset hook needed.
+- Existing tests asserting `chain_walk_done`, `depth_exceeded` and `dropbox_chain_walk_depth_high` (backup-service.test.ts:2238-2313) must be rewritten, not deleted: their intent (long chain → FULL, missing → banner) carries over.
+- **`LazyDropboxProxy` (main.ts:75-114)** forwards DropboxClient methods one by one and is cast `as unknown as DropboxClient` — a missing `downloadJsonMeasured` forwarder passes typecheck and every fake but throws "not a function" in production. Add the forwarder. `DropboxReader.downloadJsonMeasured` is **optional**; `fetchSnapshotIndex` falls back to `downloadJson` (and omits `bytes`) when it is absent, so the many reader fakes in tests stay valid.
+- `normalizeChainLimit` must be a no-op when `schedule` is absent (tests run `parseSettings` on bare blobs with custom guards).
+- `tests/ui/settings-tab.integration.test.ts` pins the 0.11.x upgrade (loaded == fixture, exact control keys, schema unchanged): update deliberately to "fixture + migrated `chain_limit_incs`, schema 1.2, one new control key".
+- `tests/ui/commands.test.ts:140` asserts `reason:'scheduled'` for "Force full backup now" — becomes `manual`.
 
 ## Glossary
 
