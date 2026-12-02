@@ -158,7 +158,7 @@ export class RepairService {
     } catch (err) {
       if (err instanceof CorruptionError && err.code === 'SNAPSHOT_INDEX_INVALID') {
         this.deps.logger.warn('repair_index_existing_corrupt', {
-          error: err.message,
+          error: err,
         });
         return new Set();
       }
@@ -227,7 +227,7 @@ export class RepairService {
     } catch (err) {
       this.deps.logger.warn('repair_manifest_download_failed', {
         path,
-        error: err instanceof Error ? err.message : String(err),
+        error: err,
       });
       return { kind: 'invalid', path };
     }

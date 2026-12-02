@@ -245,7 +245,7 @@ export default class ArchivistPlugin extends Plugin {
         // (Re)build the Dropbox SDK now that tokens exist.
         await buildDropboxClient().catch((e) => {
           this.logger.warn('dropbox_client_build_failed_after_oauth', {
-            error: e instanceof Error ? e.message : String(e),
+            error: e,
           });
         });
         new Notice(`${NOTICE_PREFIX}${email ? S.OAUTH_CONNECTED_AS(email) : S.OAUTH_CONNECTED_FALLBACK}`);
@@ -255,7 +255,7 @@ export default class ArchivistPlugin extends Plugin {
         await this.settingsTab?.refresh();
       } catch (err) {
         this.logger.error('oauth_callback_failed', {
-          error: err instanceof Error ? err.message : String(err),
+          error: err,
         });
         new Notice(`${NOTICE_PREFIX}${S.OAUTH_STATE_MISMATCH}`);
       }
@@ -504,7 +504,7 @@ export default class ArchivistPlugin extends Plugin {
       triggerGcSweep: () => {
         gcService.sweep().catch((err) => {
           this.logger.warn('gc_sweep_failed', {
-            error: err instanceof Error ? err.message : String(err),
+            error: err,
           });
         });
       },
@@ -1124,7 +1124,7 @@ export default class ArchivistPlugin extends Plugin {
             fsm.clearBlock();
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            this.logger.error('vault_id_adoption_failed', { error: msg });
+            this.logger.error('vault_id_adoption_failed', { error: err });
             new Notice(`${NOTICE_PREFIX}${S.MISMATCH_RECOVERY_FAILED(msg)}`, 0);
           }
         },
@@ -1298,7 +1298,7 @@ export default class ArchivistPlugin extends Plugin {
           }).open();
         })().catch((err: unknown) => {
           this.logger.warn('diagnostics_command_failed', {
-            error: err instanceof Error ? err.message : String(err),
+            error: err,
           });
           notify(S.TOAST_ERROR_GENERIC);
         });
@@ -1521,7 +1521,7 @@ export default class ArchivistPlugin extends Plugin {
                   } catch (err) {
                     const msg = err instanceof Error ? err.message : String(err);
                     new Notice(`${NOTICE_PREFIX}${S.ADOPT_VAULT_FAILED(msg)}`, 0);
-                    this.logger.error('vault_id_adoption_failed', { error: msg });
+                    this.logger.error('vault_id_adoption_failed', { error: err });
                   }
                 })();
               },
@@ -1568,7 +1568,7 @@ export default class ArchivistPlugin extends Plugin {
           }
         } catch (err) {
           this.logger.debug('vault_identity_probe_skipped', {
-            error: err instanceof Error ? err.message : String(err),
+            error: err,
           });
         }
       })();

@@ -186,7 +186,7 @@ export class StartupRecovery {
     } catch (err) {
       if (!(err instanceof PathError && err.code === 'PATH_NOT_FOUND')) {
         this.logger.warn('fresh_folder_head_delete_failed', {
-          error: err instanceof Error ? err.message : String(err),
+          error: err,
         });
       }
     }
@@ -221,7 +221,7 @@ export class StartupRecovery {
           } catch (err) {
             this.logger.warn('manifest_download_failed', {
               path: entry.path,
-              error: err instanceof Error ? err.message : String(err),
+              error: err,
             });
             return null;
           }
@@ -240,7 +240,7 @@ export class StartupRecovery {
       existingIndex = await this.snapshotIndexStore.read();
     } catch (err) {
       this.logger.warn('snapshot_index_read_failed', {
-        error: err instanceof Error ? err.message : String(err),
+        error: err,
       });
       existingIndex = null;
     }

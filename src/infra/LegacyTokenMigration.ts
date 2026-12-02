@@ -47,7 +47,7 @@ export async function migrateLegacyTokensIfPresent(
     legacyExists = await adapter.exists(legacyPath);
   } catch (err) {
     logger.warn('tokens_migrate_legacy_probe_failed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: err,
     });
     return;
   }
@@ -61,7 +61,7 @@ export async function migrateLegacyTokensIfPresent(
       await adapter.remove(legacyPath);
     } catch (err) {
       logger.warn('tokens_migrate_legacy_cleanup_failed', {
-        error: err instanceof Error ? err.message : String(err),
+        error: err,
         reason,
       });
     }
@@ -80,7 +80,7 @@ export async function migrateLegacyTokensIfPresent(
     raw = await adapter.read(legacyPath);
   } catch (err) {
     logger.warn('tokens_migrate_legacy_read_failed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: err,
     });
     return;
   }
@@ -91,7 +91,7 @@ export async function migrateLegacyTokensIfPresent(
   } catch (err) {
     logger.warn('tokens_corrupt', {
       source: 'legacy_tokens_json',
-      error: err instanceof Error ? err.message : String(err),
+      error: err,
     });
     await tryRemove('corrupt');
     return;

@@ -296,7 +296,7 @@ export class OAuthConnectFlow {
       return email && email.length > 0 ? email : null;
     } catch (err) {
       this.logger.debug('account_email_fetch_failed', {
-        error: err instanceof Error ? err.message : String(err),
+        error: err,
       });
       return null;
     }
@@ -353,7 +353,7 @@ export class OAuthConnectFlow {
       }
     } catch (err) {
       this.logger.warn('disconnect_revoke_failed', {
-        error: err instanceof Error ? err.message : String(err),
+        error: err,
       });
     }
 
@@ -370,7 +370,7 @@ export class OAuthConnectFlow {
     const post = await this.tokenStore.load().catch(() => null);
     if (post !== null) {
       this.logger.error('disconnect_secret_clear_failed', {
-        error: clearThrew instanceof Error ? clearThrew.message : String(clearThrew),
+        error: clearThrew,
       });
       throw new AuthError(
         'DISCONNECT_SECRET_CLEAR_FAILED',

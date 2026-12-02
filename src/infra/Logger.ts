@@ -1,4 +1,5 @@
 import { ArchivistError } from '../model/Errors';
+import { errCode } from '../util/errCode';
 
 // Gated logger. Path-like fields are redacted by default; users must opt in
 // via Advanced → diagnostic_logging before paths appear in logs (SDD
@@ -57,16 +58,27 @@ function redactPayload(payload: LogPayload | undefined): LogPayload | undefined 
   return out;
 }
 
-function normalizeError(payload: LogPayload | undefined): LogPayload | undefined {
-  if (!payload) return payload;
-  const err = payload.error;
+// Error messages routinely quote vault paths (fs errors, schema-validation
+// text, SDK responses), so without Diagnostic logging the `error` field keeps
+// only identifying metadata — name, code, retryable — and never the message
+// (#180). With Diagnostic logging on, the message is shown verbatim.
+function normalizeError(payload: LogPayload | undefined, diagnostic: boolean): LogPayload | undefined {
+  if (!payload || !('error' in payload)) return payload;
+  return { ...payload, error: describeError(payload.error, diagnostic) };
+}
+
+function describeError(err: unknown, diagnostic: boolean): unknown {
   if (err instanceof ArchivistError) {
-    return { ...payload, error: { name: err.name, code: err.code, message: err.message, retryable: err.retryable } };
+    const base = { name: err.name, code: err.code, retryable: err.retryable };
+    return diagnostic ? { ...base, message: err.message } : base;
   }
   if (err instanceof Error) {
-    return { ...payload, error: { name: err.name, message: err.message } };
+    return diagnostic ? { name: err.name, message: err.message } : { name: err.name, code: errCode(err) };
   }
-  return payload;
+  if (diagnostic) return err;
+  if (typeof err === 'string') return '<redacted>';
+  if (typeof err === 'object' && err !== null) return { code: errCode(err) };
+  return err;
 }
 
 export interface CreateLoggerOptions {
@@ -80,7 +92,7 @@ export function createLogger(
   const sink = options.sink ?? console;
   const emit = (level: 'log' | 'warn' | 'error', message: string, payload?: LogPayload): void => {
     const diagnostic = getDiagnosticFlag();
-    const normalized = normalizeError(payload);
+    const normalized = normalizeError(payload, diagnostic);
     const redacted = diagnostic ? normalized : redactPayload(normalized);
     if (redacted === undefined) {
       sink[level](`[archivist] ${message}`);

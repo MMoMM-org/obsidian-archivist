@@ -947,7 +947,7 @@ describe('ArchivistSettingTab — refresh orchestration', () => {
     vi.advanceTimersByTime(UPDATE_DEBOUNCE_MS);
     expect(h.tab._updateCalls).toBe(1);
     expect(h.logger.warn).toHaveBeenCalledTimes(1);
-    expect(h.logger.warn).toHaveBeenCalledWith('settings_refresh_failed', { error: 'probe gone' });
+    expect(h.logger.warn).toHaveBeenCalledWith('settings_refresh_failed', { error: new Error('probe gone') });
   });
 
   it('a rejected fetch keeps the cached value, raises nothing, and a later fetch still runs', async () => {
@@ -980,7 +980,7 @@ describe('ArchivistSettingTab — refresh orchestration', () => {
       };
       renderHeader(h.tab);
       await settle();
-      expect(h.logger.warn).toHaveBeenCalledWith('settings_refresh_failed', { error: 'probe gone' });
+      expect(h.logger.warn).toHaveBeenCalledWith('settings_refresh_failed', { error: new Error('probe gone') });
 
       h.ctx.dropbox.getUsedBytes = healthy;
       renderHeader(h.tab);

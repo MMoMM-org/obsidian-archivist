@@ -169,8 +169,8 @@ these only when you have a specific reason.
   the new folder already has backups from another install, the next
   launch shows the **Adopt** dialog. See
   [docs/operations/connecting-existing-backup.md](operations/connecting-existing-backup.md).
-- **Diagnostic logging** makes the plugin emit per-file paths and
-  FSM/cache transitions to the developer console. Off by default because
+- **Diagnostic logging** makes the plugin emit per-file paths, full
+  error messages and FSM/cache transitions to the developer console. Off by default because
   the logs disclose vault contents. Turn it on temporarily when
   preparing a bug report, then turn it off again.
 - **Concurrent uploads** sets how many uploads run in parallel.
