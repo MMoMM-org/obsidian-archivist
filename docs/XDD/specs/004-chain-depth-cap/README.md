@@ -47,6 +47,7 @@
 | 2026-12-02 | BackupService bootstrap FULL uses reason `catchup`; `FullReason` defined in `src/model/FullReason.ts` | Matches the FSM's fresh-install catch-up; one shared type created in Phase 1 so the FSM task does not depend on Phase 2. |
 | 2026-12-02 | PRD F6 AC1: chain-limit decision logged as `chain_limit_reached` by BackupService, not in `full_decision` | Follows ADR-3 (decision taken in BackupService); PRD AC reworded accordingly. |
 | 2026-12-02 | PRD Could-have "chain limit in Diagnostics" deferred | No task in this spec; revisit with #178. |
+| 2026-12-02 | Two pre-existing defects fixed in T3.1 (plan deviation) | User choice. (1) A failed `chain_repair` FULL left the chain marked verified, so the next run appended an INC to the damaged chain; now the check stays pending until the repair commits. (2) `warn vault_meta_claim_failed` logged `err.message` (may contain paths); now only the error code. Both fit F3 / F5. |
 
 ## Context
 

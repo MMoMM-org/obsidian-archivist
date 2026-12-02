@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: Wiring, settings UI and browser timing"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 3
 ---
@@ -46,6 +46,9 @@ Connects the new behaviour to the plugin: correct booking and privacy-safe failu
      - FSM FULLs call `runFull({reason: pending.reason})` (scheduled / catchup / manual reach `full_started`) `[F7 AC1]`
      - `listSnapshotEntries` is wired lazily to `manifestCache.listSnapshotsNewestFirst`; `onChainCorruptionDetected` still shows the `CHAIN_RECOVERY` banner
      - no test covers the run handler today (no test references `backup_failed` / `backup_run_done`), so extract the booking/logging into a pure helper (e.g. `src/services/backupRunOutcome.ts`) and test it; record the new module as a plan deviation
+     - **Deviation (2026-12-02, user-approved):** if a `chain_repair` FULL fails, the next run re-checks the chain (banner + repair again) instead of appending an INC to the damaged chain — `BackupService` sets `dropboxChainVerified` only after a successful repair commit; regression test in `tests/services/backup-service.test.ts`
+     - **Deviation (2026-12-02, user-approved):** `warn vault_meta_claim_failed` (BackupService) logs `{code: errCode(err)}` instead of `err.message`; regression test with a path-bearing error
+     - a chain-check listing failure fires no `onRunKindResolved` and leaves the check pending for the next run (BackupService test; drift-check finding from Phase 2)
   3. Implement: `src/main.ts` changes per SDD; FSM FULLs call `runFull({reason: pending.reason})`; pass `logger: this.logger` into the `BackupBrowserView` deps (for T3.3)
   4. Validate: tests pass; lint; typecheck
   5. Success:
