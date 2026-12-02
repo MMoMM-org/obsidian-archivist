@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: Wiring, settings UI and browser timing"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 3
 ---
@@ -34,7 +34,7 @@ phase: 3
 
 Connects the new behaviour to the plugin: correct booking and privacy-safe failures, the user-facing setting, and the browser timing line.
 
-- [ ] **T3.1 main.ts wiring: booking and privacy-safe failures** `[activity: backend-integration]`
+- [x] **T3.1 main.ts wiring: booking and privacy-safe failures** `[activity: backend-integration]`
 
   1. Prime: `[ref: SDD/ADR-4, ADR-8]` `[ref: SDD/Implementation Gotchas — lazy closure for listSnapshotEntries]`; existing main-level tests that cover the run handler (search `tests/` for `backup_failed` / `lastCommitRef` / `showSuccess`); if none exist, extract the success/failure booking into a small pure helper in `main.ts`'s neighbourhood (e.g. `src/services/backupRunOutcome.ts`) and test that — record this as a deviation if it adds a module
   2. Test:
@@ -52,10 +52,10 @@ Connects the new behaviour to the plugin: correct booking and privacy-safe failu
   3. Implement: `src/main.ts` changes per SDD; FSM FULLs call `runFull({reason: pending.reason})`; pass `logger: this.logger` into the `BackupBrowserView` deps (for T3.3)
   4. Validate: tests pass; lint; typecheck
   5. Success:
-     - [ ] Fallback and chain-limit FULLs booked and toasted as FULL `[ref: PRD/F1 AC3, F4 AC1, AC2]`
-     - [ ] No path or raw message at default log levels `[ref: PRD/F5 AC1, AC2, AC3]`
+     - [x] Fallback and chain-limit FULLs booked and toasted as FULL `[ref: PRD/F1 AC3, F4 AC1, AC2]`
+     - [x] No path or raw message at default log levels `[ref: PRD/F5 AC1, AC2, AC3]`
 
-- [ ] **T3.2 Chain limit field in Backup schedule settings** `[activity: frontend-ui]` `[parallel: true]`
+- [x] **T3.2 Chain limit field in Backup schedule settings** `[activity: frontend-ui]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/User Interface & UX]`; `docs/ai/memory` reference on declarative settings (`reference_obsidian_declarative_settings` in user memory: keyed re-render, debounce); existing settings-tab tests
   2. Test (`tests/ui/settings-backup-schedule.test.ts`, plus the control-key list in `tests/ui/settings-tab.integration.test.ts` L480-483):
@@ -66,9 +66,9 @@ Connects the new behaviour to the plugin: correct booking and privacy-safe failu
   3. Implement: `host.field({kind:'number', key:'schedule.chain_limit_incs', min: CHAIN_LIMIT_MIN, max: CHAIN_LIMIT_MAX, validate: (n) => Number.isInteger(n) ? null : S.SETTINGS_CHAIN_LIMIT_INTEGER, …})` — the host rejects NaN/min/max but not non-integers (DefinitionBuilderHost.ts:120-131); strings in sentence case
   4. Validate: tests pass; lint (obsidianmd sentence-case rule); typecheck
   5. Success:
-     - [ ] User can set the limit within 50–500 only `[ref: PRD/F2 AC2, AC3]`
+     - [x] User can set the limit within 50–500 only `[ref: PRD/F2 AC2, AC3]`
 
-- [ ] **T3.3 Backup Browser render timing** `[activity: frontend-ui]` `[parallel: true]`
+- [x] **T3.3 Backup Browser render timing** `[activity: frontend-ui]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/ADR-8]` `[ref: SDD/Acceptance Criteria — F8]`; `BackupBrowserDeps`; existing backup-browser tests
   2. Test:
@@ -79,8 +79,8 @@ Connects the new behaviour to the plugin: correct booking and privacy-safe failu
   3. Implement: optional `logger?` (and reuse `now?`) in `BackupBrowserDeps`; emit in `_loadInitialSnapshots` / `_refreshSnapshots` (`tests/ui/backup-browser-view.test.ts`); the `main.ts` wiring is done in T3.1
   4. Validate: tests pass; lint; typecheck
   5. Success:
-     - [ ] Snapshot list timing visible with Diagnostic logging `[ref: PRD/F8 AC1, AC3]`
+     - [x] Snapshot list timing visible with Diagnostic logging `[ref: PRD/F8 AC1, AC3]`
 
-- [ ] **T3.4 Phase Validation** `[activity: validate]`
+- [x] **T3.4 Phase Validation** `[activity: validate]`
 
   - Run `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`. Grep `src/` for `backup_failed` and confirm no `message`/`stack` keys at `error` level.

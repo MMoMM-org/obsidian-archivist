@@ -48,6 +48,8 @@ Proves the feature end to end and documents the new setting and log lines.
      - scheduled FULL due at the moment the limit is reached → exactly one FULL, reason `scheduled`; no chain-limit FULL follows
      - chain with a deleted manifest → banner + `chain_repair` FULL (damage path unchanged)
      - start-up check on the long chain uses 1 `listFolder` call and 0 manifest downloads
+     - main-level wiring (Phase 3 drift check): `tests/lifecycle/main.test.ts` asserts that `onRunKindResolved` reaches the run-kind tracker (a failed `chain_repair` FULL is recorded as `full`) and that the registered `BackupBrowserView` receives `plugin.logger`
+     - small cleanups from Phase 3 reviews: build `SETTINGS_CHAIN_LIMIT_DESC`'s "50–500" from `CHAIN_LIMIT_MIN`/`MAX` (or pin it with a test); remove the pre-existing duplicate `manifestCache` key in `tests/ui/backup-browser-view.test.ts` `makeDeps`
   3. Implement: test file only (plus harness helpers if needed)
   4. Validate: `npm test` green
   5. Success:

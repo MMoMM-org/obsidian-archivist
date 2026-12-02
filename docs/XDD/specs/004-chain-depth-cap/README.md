@@ -48,6 +48,7 @@
 | 2026-12-02 | PRD F6 AC1: chain-limit decision logged as `chain_limit_reached` by BackupService, not in `full_decision` | Follows ADR-3 (decision taken in BackupService); PRD AC reworded accordingly. |
 | 2026-12-02 | PRD Could-have "chain limit in Diagnostics" deferred | No task in this spec; revisit with #178. |
 | 2026-12-02 | Two pre-existing defects fixed in T3.1 (plan deviation) | User choice. (1) A failed `chain_repair` FULL left the chain marked verified, so the next run appended an INC to the damaged chain; now the check stays pending until the repair commits. (2) `warn vault_meta_claim_failed` logged `err.message` (may contain paths); now only the error code. Both fit F3 / F5. |
+| 2026-12-02 | New module `src/services/backupRunOutcome.ts` (T3.1, plan deviation) | main.ts's run handler had no tests; the booking/logging decisions moved into a pure, tested helper (run-kind tracker, success/failure booking, privacy-safe `backup_failed`). `surfaceBlockingConfigError` gained a `kind` parameter so a permanent failure during a FULL is no longer recorded as `inc` (F4). |
 
 ## Context
 
