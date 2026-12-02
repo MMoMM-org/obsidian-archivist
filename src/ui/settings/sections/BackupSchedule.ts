@@ -6,6 +6,7 @@
 //   - Full day-of-week dropdown
 //   - Full time-of-day (HH:MM text with regex validation)
 //   - Incremental interval dropdown (5 / 15 / 30 / 60 min)
+//   - Chain limit: full backup after N incremental backups (spec 004 F2)
 //   - Startup grace period (number input, 1–60 min)
 //   - Quiet period after edits (number input, 1–30 min)
 //   - Active-window toggle + two time pickers (always emitted; visible only
@@ -14,7 +15,13 @@
 import type { SectionHost } from '../SectionHost';
 import type { SettingsContext } from '../context';
 import { S } from '../../strings';
-import type { FullCadence, DayOfWeek, IncIntervalMinutes } from '../../../model/Settings';
+import {
+  CHAIN_LIMIT_MAX,
+  CHAIN_LIMIT_MIN,
+  type FullCadence,
+  type DayOfWeek,
+  type IncIntervalMinutes,
+} from '../../../model/Settings';
 
 const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -118,6 +125,24 @@ export function renderBackupSchedule(host: SectionHost, ctx: SettingsContext): v
           ...ctx.getSettings().schedule,
           inc_interval_minutes: Number(v) as IncIntervalMinutes,
         },
+      });
+    },
+  });
+
+  // ---- Chain limit ----------------------------------------------------------
+  // The host rejects NaN and out-of-range values; non-integers need validate.
+  host.field({
+    kind: 'number',
+    key: 'schedule.chain_limit_incs',
+    label: S.SETTINGS_CHAIN_LIMIT,
+    description: S.SETTINGS_CHAIN_LIMIT_DESC,
+    value: settings.schedule.chain_limit_incs,
+    min: CHAIN_LIMIT_MIN,
+    max: CHAIN_LIMIT_MAX,
+    validate: (n) => (Number.isInteger(n) ? null : S.SETTINGS_CHAIN_LIMIT_INTEGER),
+    onChange: (v) => {
+      return ctx.updateSettings({
+        schedule: { ...ctx.getSettings().schedule, chain_limit_incs: v },
       });
     },
   });

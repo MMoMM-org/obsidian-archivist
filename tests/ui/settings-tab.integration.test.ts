@@ -301,6 +301,8 @@ const CONTROLS: readonly ControlCase[] = [
   { key: 'schedule.full_day_of_week', shown: '3', write: '5', stored: 5 },
   { key: 'schedule.full_time_of_day', shown: '02:30', write: '04:10', stored: '04:10' },
   { key: 'schedule.inc_interval_minutes', shown: '30', write: '60', stored: 60 },
+  // Schema 1.2 (spec 004): absent from the 1.1 fixture, shown at the migrated default.
+  { key: 'schedule.chain_limit_incs', shown: CHAIN_LIMIT_DEFAULT, write: 120, stored: 120 },
   { key: 'schedule.startup_grace_minutes', shown: 20, write: 30, stored: 30 },
   { key: 'schedule.quiet_after_event_minutes', shown: 5, write: 10, stored: 10 },
   { key: 'schedule.active_window_enabled', shown: true, write: false, stored: false },
