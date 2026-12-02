@@ -1,6 +1,6 @@
 ---
 title: "Phase 4: Docs, integration tests and release check"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 4
 ---
@@ -30,16 +30,16 @@ phase: 4
 
 Proves the feature end to end and documents the new setting and log lines.
 
-- [ ] **T4.1 User and diagnostic documentation** `[activity: documentation]` `[parallel: true]`
+- [x] **T4.1 User and diagnostic documentation** `[activity: documentation]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/ADR-5, ADR-8]` `[ref: PRD/Tracking Requirements]`
   2. Test: n/a (docs). Review checklist: every new/changed log event in SDD ADR-8 appears in `docs/troubleshooting.md` with fields and meaning; `chain_walk_done` → `chain_check_done` replacement noted; the `CHAIN_RECOVERY` banner section says it now means real damage only
   3. Implement: `docs/settings-reference.md` — new "Full backup after incremental backups" entry (default 200, range 50–500, trade-off), correct the L22-24 claim; `docs/configuration.md` — table row; `docs/troubleshooting.md` — new lines; `docs/troubleshooting/dropbox-corruption.md` — `backup_failed` example without `message`; `docs/architecture-overview.md` — corrupt manifest content is caught on read, missing/looping links at start-up
   4. Validate: links resolve; wording sentence case; matches `strings.ts`
   5. Success:
-     - [ ] Setting and log lines documented `[ref: SDD/Deployment View]`
+     - [x] Setting and log lines documented `[ref: SDD/Deployment View]`
 
-- [ ] **T4.2 End-to-end chain tests** `[activity: testing]`
+- [x] **T4.2 End-to-end chain tests** `[activity: testing]`
 
   1. Prime: `[ref: SDD/Quality Requirements]` `[ref: SDD/Runtime View — Primary Flow]`; integration harness
   2. Test (`tests/integration/chain-limit.test.ts`):
@@ -53,10 +53,10 @@ Proves the feature end to end and documents the new setting and log lines.
   3. Implement: test file only (plus harness helpers if needed)
   4. Validate: `npm test` green
   5. Success:
-     - [ ] End-to-end behaviour matches PRD F1/F3/F4 `[ref: PRD/F1, F3, F4]`
-     - [ ] Restore bound holds `[ref: SDD/Quality Requirements]`
+     - [x] End-to-end behaviour matches PRD F1/F3/F4 `[ref: PRD/F1, F3, F4]`
+     - [x] Restore bound holds `[ref: SDD/Quality Requirements]`
 
-- [ ] **T4.3 Final validation** `[activity: validate]`
+- [x] **T4.3 Final validation** `[activity: validate]`
 
   - `npm run build`, `npm run lint`, `npm test` green (CI is authoritative if local `node_modules` is stale).
   - Optional manual check in the dev test vault with Diagnostic logging on: setting visible, `full_decision`, `chain_check_done`, `browser_snapshots_rendered` appear; a forced full shows `full_started {reason:'manual'}`. Not a perf test — no timing claims.

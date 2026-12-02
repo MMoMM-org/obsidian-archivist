@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-02 |
-| **Current Phase** | Ready |
+| **Current Phase** | Implemented |
 | **Decomposition tier** | Incremental |
 | **Model tier** | hard |
 | **Last Updated** | 2026-12-02 |
@@ -49,6 +49,7 @@
 | 2026-12-02 | PRD Could-have "chain limit in Diagnostics" deferred | No task in this spec; revisit with #178. |
 | 2026-12-02 | Two pre-existing defects fixed in T3.1 (plan deviation) | User choice. (1) A failed `chain_repair` FULL left the chain marked verified, so the next run appended an INC to the damaged chain; now the check stays pending until the repair commits. (2) `warn vault_meta_claim_failed` logged `err.message` (may contain paths); now only the error code. Both fit F3 / F5. |
 | 2026-12-02 | New module `src/services/backupRunOutcome.ts` (T3.1, plan deviation) | main.ts's run handler had no tests; the booking/logging decisions moved into a pure, tested helper (run-kind tracker, success/failure booking, privacy-safe `backup_failed`). `surfaceBlockingConfigError` gained a `kind` parameter so a permanent failure during a FULL is no longer recorded as `inc` (F4). |
+| 2026-12-02 | Implementation complete | Branch `spec/146-chain-depth-cap`, phases 1–4: ChainCheck (listing-based check), chain-limit FULL + `schedule.chain_limit_incs` (settings 1.2), FULL reasons + lifecycle/diagnostic lines, privacy-safe `backup_failed`, docs, end-to-end tests. Suite 2121 → 2272 tests, typecheck/lint/build green. PR pending. |
 
 ## Context
 

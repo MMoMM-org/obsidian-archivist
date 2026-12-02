@@ -147,7 +147,7 @@ Each phase is defined in a separate file. Tasks follow red-green-refactor: **Pri
 - [x] [Phase 1: Building blocks](phase-1.md)
 - [x] [Phase 2: BackupService chain logic and FULL reasons](phase-2.md)
 - [x] [Phase 3: Wiring, settings UI and browser timing](phase-3.md)
-- [ ] [Phase 4: Docs, integration tests and release check](phase-4.md)
+- [x] [Phase 4: Docs, integration tests and release check](phase-4.md)
 
 ---
 
