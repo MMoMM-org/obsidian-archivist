@@ -17,7 +17,7 @@
 //   - Adaptive chunk size: 8 MB for files < 50 MB, 150 MB for files >= 50 MB (PERF-M2).
 
 import { buildFullManifest, buildIncManifest, deriveSnapshotId } from './ManifestBuilder';
-import type { BackupProgressReporter } from './BackupProgress';
+import type { BackupPhase, BackupProgressReporter } from './BackupProgress';
 import { checkChain, type ChainCheckResult, type ChainDamageReason } from './ChainCheck';
 import type { ChangeDetector } from './ChangeDetector';
 import type { SnapshotIndexStore } from './SnapshotIndexStore';
@@ -33,6 +33,7 @@ import type { FullReason } from '../model/FullReason';
 import type { LocalIndex } from '../model/Index';
 import type { QueueEntry } from '../model/QueueEntry';
 import type { RenameEntry, SnapshotManifest } from '../model/Manifest';
+import { errCode } from '../util/errCode';
 import { contentPath, headPath, snapshotPath } from '../util/paths';
 
 // ---------------------------------------------------------------------------
@@ -178,6 +179,14 @@ export interface BackupServiceDeps {
    */
   onChainCorruptionDetected?: (info: ChainCorruptionInfo) => void;
   /**
+   * Optional callback with the kind a run actually executes (spec 004,
+   * ADR-4): runIncremental may run a FULL instead. Fired exactly once per
+   * run that does work, before progress starts and before any upload, so
+   * main.ts can attribute a failure to the right kind and reason. Not fired
+   * by runIncremental's no-change short-circuits.
+   */
+  onRunKindResolved?: (kind: 'full' | 'inc', reason: FullReason | null) => void;
+  /**
    * Optional session-cached snapshot index (ManifestCache). When provided,
    * the chain check lists snapshots/ once and walks parent links from the
    * index instead of downloading one manifest per link (spec 004, ADR-2).
@@ -243,6 +252,7 @@ export class BackupService {
   private readonly logger: Logger;
   private readonly progress: BackupProgressReporter | null;
   private readonly onChainCorruptionDetected: ((info: ChainCorruptionInfo) => void) | null;
+  private readonly onRunKindResolved: ((kind: 'full' | 'inc', reason: FullReason | null) => void) | null;
   private readonly listSnapshotEntries: (() => Promise<SnapshotIndexEntry[]>) | null;
   private readonly rebuildSnapshotIndex: (() => Promise<void>) | null;
   private readonly vaultIdentity: VaultIdentitySubset | null;
@@ -309,6 +319,7 @@ export class BackupService {
     this.logger = deps.logger ?? NOOP_LOGGER;
     this.progress = deps.progress ?? null;
     this.onChainCorruptionDetected = deps.onChainCorruptionDetected ?? null;
+    this.onRunKindResolved = deps.onRunKindResolved ?? null;
     this.listSnapshotEntries = deps.listSnapshotEntries ?? null;
     this.rebuildSnapshotIndex = deps.rebuildSnapshotIndex ?? null;
     this.vaultIdentity = deps.vaultIdentity ?? null;
@@ -413,6 +424,31 @@ export class BackupService {
   }): Promise<BackupRunResult> {
     const exclusionsApplied = opts?.exclusionsApplied ?? null;
     const reason = opts?.reason ?? 'scheduled';
+    this.onRunKindResolved?.('full', reason);
+
+    // FULL lifecycle debug lines (spec 004, ADR-8): counts and durations
+    // only — never a path or an error message.
+    const startedMs = Date.now();
+    const sinceStart = (): number => Date.now() - startedMs;
+    this.logger.debug('full_started', { reason, chain_length: this.chainLength });
+    try {
+      return await this.executeFull(exclusionsApplied, reason, sinceStart);
+    } catch (err) {
+      this.logger.debug('full_failed', { reason, code: errCode(err), ms: sinceStart() });
+      throw err;
+    }
+  }
+
+  /** The FULL itself; runFull wraps it with the kind callback and lifecycle lines. */
+  private async executeFull(
+    exclusionsApplied: string[] | null,
+    reason: FullReason,
+    sinceStart: () => number,
+  ): Promise<BackupRunResult> {
+    const enterPhase = (phase: BackupPhase, total: number): void => {
+      this.progress?.setPhase(phase, total);
+      this.logger.debug('full_phase', { phase, total, ms: sinceStart() });
+    };
     const previousFullId = (await this.pluginStore.loadIndex())?.last_full_snapshot_id ?? null;
     const createdAt = await this.createdAtForNewSnapshot('full', previousFullId);
     this.logger.info(`Starting full backup at ${hhmmssNow()}`);
@@ -432,7 +468,7 @@ export class BackupService {
 
       // --- Read, hash, and collect all vault files in one batched pass (TOCTOU fix) ---
       const vaultFiles = this.vault.getFiles();
-      this.progress?.setPhase('reading', vaultFiles.length);
+      enterPhase('reading', vaultFiles.length);
       const fileData = await this.readAndHashFiles(
         vaultFiles.map((f) => f.path),
         parallelism,
@@ -443,7 +479,7 @@ export class BackupService {
       // --- Step 1: Upload new content blobs (CAS, idempotent) ---
       const newBlobs = this.collectNewBlobs(fileData);
       const totalBlobs = newBlobs.size;
-      this.progress?.setPhase('uploading', totalBlobs);
+      enterPhase('uploading', totalBlobs);
       // Periodic progress line so the user sees the upload making headway in
       // the dev console even when individual blob writes are debug-gated.
       // Threshold + last-emitted counter keep the cadence at one log per
@@ -482,7 +518,7 @@ export class BackupService {
       }
 
       // --- Steps 2-7: crash-safe commit protocol ---
-      this.progress?.setPhase('committing', 1);
+      enterPhase('committing', 1);
       const committed = await this.commitSnapshot({
         manifest,
         fileBytes: fileData,
@@ -491,6 +527,13 @@ export class BackupService {
       });
       this.progress?.advance(1);
       this.chainLength = 0;
+      const fileCount = Object.keys(manifest.files).length;
+      this.logger.debug('full_committed', {
+        snapshot_id: manifest.id,
+        file_count: fileCount,
+        blob_count: totalBlobs,
+        ms: sinceStart(),
+      });
 
       // First successful FULL on a fresh folder claims the remote
       // vault_meta. We do this AFTER commit succeeds so a partial
@@ -509,7 +552,6 @@ export class BackupService {
         }
       }
 
-      const fileCount = Object.keys(manifest.files).length;
       this.logger.info(`full backup done at ${hhmmssNow()}`);
       this.logger.info(`${fileCount} files written`);
       return { filesWritten: fileCount, committed, kind: 'full', fullReason: reason };
@@ -523,7 +565,9 @@ export class BackupService {
    *
    * Short-circuits (0 Dropbox calls) if the queue is empty.
    * Throws ConflictError if another device committed during our window (queue intact on throw).
-   * Throws if LocalIndex is null — caller must ensure a Full has run first.
+   * Runs a FULL instead when there is nothing to chain onto (`catchup`), the
+   * chain is damaged (`chain_repair`) or at the chain limit (`chain_limit`);
+   * the result's `kind` / `fullReason` say what ran.
    */
   async runIncremental(opts?: { exclusionsApplied?: string[] | null }): Promise<BackupRunResult> {
     const exclusionsApplied = opts?.exclusionsApplied ?? null;
@@ -542,13 +586,15 @@ export class BackupService {
     const parallelism = resolveParallelism(settings.advanced.upload_parallelism);
 
     // Load index. If absent the vault has never been backed up — promote to a
-    // FULL so the caller (FSM tick) doesn't have to special-case the bootstrap.
-    // The FULL writes the index as a side effect, so subsequent INCs find a
-    // valid one. Same fallback applies if the index exists but has no parent
-    // snapshot id yet (rare race: index written before any commit landed).
+    // `catchup` FULL so the caller (FSM tick) doesn't have to special-case
+    // the bootstrap. The FULL writes the index as a side effect, so
+    // subsequent INCs find a valid one. Same fallback applies if the index
+    // exists but has no parent snapshot id yet (rare race: index written
+    // before any commit landed). Decided before any INC progress starts.
     const index = await this.pluginStore.loadIndex();
-    if (index === null) {
-      return this.runFull(opts);
+    const parentId = index?.last_inc_snapshot_id ?? index?.last_full_snapshot_id ?? null;
+    if (index === null || parentId === null) {
+      return this.runFull({ ...opts, reason: 'catchup' });
     }
 
     // Once-per-session chain check from `last_inc_snapshot_id` (or
@@ -558,31 +604,26 @@ export class BackupService {
     // FULL. Length alone is never damage: an intact chain seeds chainLength,
     // and the chain-limit promotion below bounds it (spec 004, ADR-1/2/3).
     if (!this.dropboxChainVerified) {
-      const startId = index.last_inc_snapshot_id ?? index.last_full_snapshot_id;
-      if (startId !== null) {
-        const result = await this.checkChainOnce(startId);
-        this.dropboxChainVerified = true;
-        if (result.status === 'damaged') {
-          this.logger.warn('dropbox_chain_broken_falling_back_to_full', {
-            missing_id: result.missingId,
-            referrer_id: result.referrerId,
-            walked_depth: result.walkedDepth,
-            reason: result.reason,
-            local_last_full: index.last_full_snapshot_id,
-            local_last_inc: index.last_inc_snapshot_id,
-          });
-          this.onChainCorruptionDetected?.({
-            missingId: result.missingId,
-            referrerId: result.referrerId,
-            walkedDepth: result.walkedDepth,
-            reason: result.reason,
-          });
-          return this.runFull({ ...opts, reason: 'chain_repair' });
-        }
-        this.chainLength = result.status === 'intact' ? result.length : result.lengthAtLeast;
-      } else {
-        this.dropboxChainVerified = true;
+      const result = await this.checkChainOnce(parentId);
+      this.dropboxChainVerified = true;
+      if (result.status === 'damaged') {
+        this.logger.warn('dropbox_chain_broken_falling_back_to_full', {
+          missing_id: result.missingId,
+          referrer_id: result.referrerId,
+          walked_depth: result.walkedDepth,
+          reason: result.reason,
+          local_last_full: index.last_full_snapshot_id,
+          local_last_inc: index.last_inc_snapshot_id,
+        });
+        this.onChainCorruptionDetected?.({
+          missingId: result.missingId,
+          referrerId: result.referrerId,
+          walkedDepth: result.walkedDepth,
+          reason: result.reason,
+        });
+        return this.runFull({ ...opts, reason: 'chain_repair' });
       }
+      this.chainLength = chainCheckLength(result);
     }
 
     // Snapshot queue at call time; new events enqueued during the run stay untouched
@@ -659,6 +700,7 @@ export class BackupService {
 
     // We have actual work — announce the start. (Late on purpose: a no-op
     // tick stays silent except for the single "Inc backup: no changes" line.)
+    this.onRunKindResolved?.('inc', null);
     this.logger.info(`Starting inc backup at ${hhmmssNow()}`);
     this.progress?.start({ kind: 'inc' });
 
@@ -705,16 +747,6 @@ export class BackupService {
         await this.eventQueue.commitWindow(maxObservedAt);
         this.logger.info('Inc backup: no actual changes');
         return { filesWritten: 0, kind: 'inc', fullReason: null };
-      }
-
-      // --- Determine parent snapshot ---
-      // Same bootstrap fallback as the index-null case above: if the index
-      // exists but never recorded a successful commit, the chain has no head to
-      // diff against — run a FULL instead. runFull returns its own
-      // { filesWritten } so the caller's toast count stays accurate.
-      const parentId = index.last_inc_snapshot_id ?? index.last_full_snapshot_id;
-      if (parentId === null) {
-        return this.runFull(opts);
       }
 
       // --- Build Inc manifest ---

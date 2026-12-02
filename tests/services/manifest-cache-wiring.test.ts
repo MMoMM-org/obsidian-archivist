@@ -78,7 +78,7 @@ describe('runBackupWithCache', () => {
     const cache = makeSink();
     const committed = committedSnapshot();
 
-    const result = await runBackupWithCache(cache, async () => ({ filesWritten: 1, committed }), makeLogger());
+    const result = await runBackupWithCache(cache, async () => ({ filesWritten: 1, committed, kind: 'inc', fullReason: null }), makeLogger());
 
     expect(result.committed).toBe(committed);
     expect(cache.applyCommittedSnapshot).toHaveBeenCalledWith(committed.entry, committed.manifest);
@@ -88,7 +88,7 @@ describe('runBackupWithCache', () => {
   it('invalidates the index when the commit rebuilt it', async () => {
     const cache = makeSink();
 
-    await runBackupWithCache(cache, async () => ({ filesWritten: 1, committed: committedSnapshot(true) }), makeLogger());
+    await runBackupWithCache(cache, async () => ({ filesWritten: 1, committed: committedSnapshot(true), kind: 'inc', fullReason: null }), makeLogger());
 
     expect(cache.invalidateIndex).toHaveBeenCalledTimes(1);
     expect(cache.applyCommittedSnapshot).not.toHaveBeenCalled();
@@ -97,7 +97,7 @@ describe('runBackupWithCache', () => {
   it('touches nothing on a no-change run', async () => {
     const cache = makeSink();
 
-    await runBackupWithCache(cache, async (): Promise<BackupRunResult> => ({ filesWritten: 0 }), makeLogger());
+    await runBackupWithCache(cache, async (): Promise<BackupRunResult> => ({ filesWritten: 0, kind: 'inc', fullReason: null }), makeLogger());
 
     expect(cache.applyCommittedSnapshot).not.toHaveBeenCalled();
     expect(cache.invalidateIndex).not.toHaveBeenCalled();
@@ -117,7 +117,7 @@ describe('runBackupWithCache', () => {
     const cache = makeSink();
     cache.applyCommittedSnapshot.mockImplementation(() => { throw cacheError(); });
     const logger = makeLogger();
-    const run: BackupRunResult = { filesWritten: 1, committed: committedSnapshot() };
+    const run: BackupRunResult = { filesWritten: 1, committed: committedSnapshot(), kind: 'inc', fullReason: null };
 
     const result = await runBackupWithCache(cache, async () => run, logger);
 
@@ -130,7 +130,7 @@ describe('runBackupWithCache', () => {
     const cache = makeSink();
     cache.applyCommittedSnapshot.mockImplementation(() => { throw cacheError(); });
     cache.invalidateIndex.mockImplementation(() => { throw new Error('second failure'); });
-    const run: BackupRunResult = { filesWritten: 1, committed: committedSnapshot() };
+    const run: BackupRunResult = { filesWritten: 1, committed: committedSnapshot(), kind: 'inc', fullReason: null };
 
     await expect(runBackupWithCache(cache, async () => run, makeLogger())).resolves.toBe(run);
   });

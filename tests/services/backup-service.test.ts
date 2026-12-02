@@ -267,6 +267,8 @@ function makeHarness(
     /** schedule.chain_limit_incs; defaults to DEFAULT_SETTINGS (200). */
     chainLimit?: number;
     onChainCorruptionDetected?: BackupServiceDeps['onChainCorruptionDetected'];
+    progress?: BackupServiceDeps['progress'];
+    onRunKindResolved?: BackupServiceDeps['onRunKindResolved'];
   } = {},
 ) {
   const dropbox = opts.dropbox ?? makeFakeDropbox();
@@ -345,6 +347,8 @@ function makeHarness(
     ...(opts.rebuildSnapshotIndex ? { rebuildSnapshotIndex: opts.rebuildSnapshotIndex } : {}),
     ...(opts.listSnapshotEntries ? { listSnapshotEntries: opts.listSnapshotEntries } : {}),
     ...(opts.onChainCorruptionDetected ? { onChainCorruptionDetected: opts.onChainCorruptionDetected } : {}),
+    ...(opts.progress ? { progress: opts.progress } : {}),
+    ...(opts.onRunKindResolved ? { onRunKindResolved: opts.onRunKindResolved } : {}),
   };
 
   return {
@@ -358,6 +362,56 @@ function makeHarness(
     changeDetector: opts.changeDetector,
     vaultIdentity: opts.vaultIdentity,
   };
+}
+
+/**
+ * Records one run's observable order (spec 004, ADR-4): the kind/reason
+ * callback, progress start / phases / end, and how many Dropbox uploads had
+ * happened when the kind was resolved. `reset()` before the run under test.
+ */
+interface RunRecorder {
+  events: string[];
+  uploadsAtResolve: number[];
+  progress: NonNullable<BackupServiceDeps['progress']>;
+  onRunKindResolved: NonNullable<BackupServiceDeps['onRunKindResolved']>;
+  reset(): void;
+}
+
+function makeRunRecorder(dropbox: FakeDropbox): RunRecorder {
+  const events: string[] = [];
+  const uploadsAtResolve: number[] = [];
+  const uploads = (): number =>
+    dropbox.uploadBlob.mock.calls.length +
+    dropbox.uploadLarge.mock.calls.length +
+    dropbox.uploadJson.mock.calls.length;
+  let uploadsAtReset = 0;
+  return {
+    events,
+    uploadsAtResolve,
+    progress: {
+      start: ({ kind }) => { events.push(`start:${kind}`); },
+      setPhase: (phase) => { events.push(`phase:${phase}`); },
+      advance: () => {},
+      end: () => { events.push('end'); },
+    },
+    onRunKindResolved: (kind, reason) => {
+      events.push(`resolved:${kind}:${String(reason)}`);
+      uploadsAtResolve.push(uploads() - uploadsAtReset);
+    },
+    reset: () => {
+      events.length = 0;
+      uploadsAtResolve.length = 0;
+      uploadsAtReset = uploads();
+    },
+  };
+}
+
+const FULL_RUN_PHASES = ['phase:reading', 'phase:uploading', 'phase:committing', 'end'];
+const INC_RUN_PHASES = ['start:inc', 'phase:reading', 'phase:uploading', 'phase:committing', 'end'];
+
+/** The exact event order of a FULL run resolved with `reason`. */
+function fullRunEvents(reason: string): string[] {
+  return [`resolved:full:${reason}`, 'start:full', ...FULL_RUN_PHASES];
 }
 
 function makeVaultFiles(n: number): Map<string, Uint8Array> {
@@ -2308,8 +2362,10 @@ describe('BackupService — chain check and chain-limit FULL (Cluster G)', () =>
     queue?: QueueEntry[];
     vaultFiles?: Map<string, Uint8Array>;
     mutate?: (dropbox: FakeDropbox, chain: SeededChain) => void;
+    recorder?: (dropbox: FakeDropbox) => RunRecorder;
   }) {
     const dropbox = makeFakeDropbox();
+    const recorder = opts.recorder?.(dropbox);
     const chain = seedChain(dropbox, opts.incs);
     opts.mutate?.(dropbox, chain);
     const { logger, warns } = makeCapturingLogger();
@@ -2321,6 +2377,7 @@ describe('BackupService — chain check and chain-limit FULL (Cluster G)', () =>
       now: tickingClock(),
       chainLimit: opts.chainLimit,
       onChainCorruptionDetected,
+      ...(recorder ? { progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved } : {}),
       ...(opts.listing ? { listSnapshotEntries: async () => chain.entries } : {}),
       initialIndex: {
         last_full_snapshot_id: FULL_ID,
@@ -2331,7 +2388,7 @@ describe('BackupService — chain check and chain-limit FULL (Cluster G)', () =>
       },
       initialQueue: { entries: opts.queue ?? [queueEntry('notes/file-0.md')] },
     });
-    return { ...h, chain, logger, warns, onChainCorruptionDetected, vaultFiles };
+    return { ...h, chain, logger, warns, onChainCorruptionDetected, vaultFiles, recorder };
   }
 
   function chainLimitReachedCalls(logger: { debug: ReturnType<typeof vi.fn> }): unknown[] {
@@ -2595,6 +2652,46 @@ describe('BackupService — chain check and chain-limit FULL (Cluster G)', () =>
     expect(chainLimitReachedCalls(h.logger)).toEqual([{ chain_length: 10_000, limit: 200 }]);
   });
 
+  it.each([
+    { name: 'chain_limit', incs: 670, mutate: undefined },
+    {
+      name: 'chain_repair',
+      incs: 5,
+      mutate: (dropbox: FakeDropbox, chain: SeededChain) => { dropbox.store.delete(manifestPath(chain.ids[1])); },
+    },
+  ])('a $name promotion resolves the kind once, before any upload, and pairs progress start/end once', async ({ name, incs, mutate }) => {
+    const h = chainHarness({ incs, chainLimit: 200, listing: true, mutate, recorder: makeRunRecorder });
+    h.recorder?.reset();
+
+    await h.service.runIncremental();
+
+    expect(h.recorder?.events).toEqual(fullRunEvents(name));
+    expect(h.recorder?.uploadsAtResolve).toEqual([0]);
+    expect(h.logger.debug).toHaveBeenCalledWith('full_started', {
+      reason: name,
+      chain_length: name === 'chain_limit' ? 670 : null,
+    });
+  });
+
+  it('a failed chain-limit FULL still resolved its kind once and pairs progress start/end once', async () => {
+    const h = chainHarness({ incs: 670, chainLimit: 200, listing: true, recorder: makeRunRecorder });
+    const failure = new Error('upload failed');
+    h.dropbox.uploadJson.mockRejectedValueOnce(failure);
+    h.recorder?.reset();
+
+    await expect(h.service.runIncremental()).rejects.toBe(failure);
+
+    const events = h.recorder?.events ?? [];
+    expect(events.filter((e) => e.startsWith('resolved:'))).toEqual(['resolved:full:chain_limit']);
+    expect(events.filter((e) => e.startsWith('start:'))).toEqual(['start:full']);
+    expect(events.filter((e) => e === 'end')).toHaveLength(1);
+    expect(h.logger.debug).toHaveBeenCalledWith('full_failed', {
+      reason: 'chain_limit',
+      code: 'Error',
+      ms: expect.any(Number),
+    });
+  });
+
   it('runIncremental builds vaultPathSet once instead of n×m linear scans (M8)', async () => {
     // Seed Full + a small vault with 3 files. Queue has 3 entries (m=3),
     // each of which triggers the existingPaths check. Pre-fix this would
@@ -2715,6 +2812,187 @@ describe('BackupService — committed result', () => {
 
     expect(result.committed?.indexRebuilt).toBe(true);
     expect(result.committed?.entry.id).toBe(indexState.snapshots[0].id);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tests: effective run kind, FULL reasons and FULL lifecycle lines (spec 004 T2.2)
+// ---------------------------------------------------------------------------
+
+describe('BackupService — effective run kind and FULL lifecycle (spec 004)', () => {
+  function makeDebugLogger(): Logger & { debug: ReturnType<typeof vi.fn>; info: ReturnType<typeof vi.fn> } {
+    return { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+  }
+
+  /** Payloads of one debug event, in call order. */
+  function debugPayloads(logger: { debug: ReturnType<typeof vi.fn> }, event: string): unknown[] {
+    return logger.debug.mock.calls.filter((c) => c[0] === event).map((c) => c[1]);
+  }
+
+  const FULL_LIFECYCLE_EVENTS = ['full_started', 'full_phase', 'full_committed', 'full_failed'];
+
+  function lifecyclePayloads(logger: { debug: ReturnType<typeof vi.fn> }): unknown[] {
+    return logger.debug.mock.calls.filter((c) => FULL_LIFECYCLE_EVENTS.includes(c[0] as string)).map((c) => c[1]);
+  }
+
+  function modifyQueue(path: string): Partial<EventQueue> {
+    return {
+      entries: [makeEntry({ type: 'modify', path, observed_at: '2026-04-25T10:59:00.000Z' })],
+      committed_through: '1970-01-01T00:00:00.000Z',
+    };
+  }
+
+  it('runFull() without a reason is a scheduled FULL; the kind resolves once, before any upload', async () => {
+    const dropbox = makeFakeDropbox();
+    const recorder = makeRunRecorder(dropbox);
+    const { service } = makeHarness(makeVaultFiles(3), { dropbox, progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved });
+
+    const result = await service.runFull();
+
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'scheduled', filesWritten: 3 });
+    expect(recorder.events).toEqual(fullRunEvents('scheduled'));
+    expect(recorder.uploadsAtResolve).toEqual([0]);
+  });
+
+  it('runFull({reason: "manual"}) reports and resolves the manual reason', async () => {
+    const dropbox = makeFakeDropbox();
+    const recorder = makeRunRecorder(dropbox);
+    const { service } = makeHarness(makeVaultFiles(2), { dropbox, progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved });
+
+    const result = await service.runFull({ reason: 'manual' });
+
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'manual' });
+    expect(recorder.events).toEqual(fullRunEvents('manual'));
+  });
+
+  it('an INC run returns {kind: "inc", fullReason: null} and resolves the kind once before progress starts', async () => {
+    const vaultFiles = new Map([['notes/a.md', new TextEncoder().encode('a')]]);
+    const dropbox = makeFakeDropbox();
+    const recorder = makeRunRecorder(dropbox);
+    let tick = 0;
+    const timestamps = ['2026-04-24T10:00:00.000Z', '2026-04-24T10:01:00.000Z', '2026-04-24T11:00:00.000Z'];
+    const { service, pluginStore } = makeHarness(vaultFiles, {
+      dropbox,
+      progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved,
+      now: () => timestamps[Math.min(tick++, timestamps.length - 1)],
+    });
+    await runFullAndPrime(service, pluginStore);
+    vaultFiles.set('notes/a.md', new TextEncoder().encode('a2'));
+    pluginStore.setQueue({ ...emptyEventQueue(), ...modifyQueue('notes/a.md') });
+    recorder.reset();
+
+    const result = await service.runIncremental();
+
+    expect(result).toMatchObject({ kind: 'inc', fullReason: null, filesWritten: 1 });
+    expect(recorder.events).toEqual(['resolved:inc:null', ...INC_RUN_PHASES]);
+    expect(recorder.uploadsAtResolve).toEqual([0]);
+  });
+
+  it('bootstrap without a local index runs a catchup FULL with no INC progress', async () => {
+    const dropbox = makeFakeDropbox();
+    const recorder = makeRunRecorder(dropbox);
+    const { service, pluginStore } = makeHarness(makeVaultFiles(2), { dropbox, progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved });
+    pluginStore.loadIndex.mockResolvedValue(null);
+
+    const result = await service.runIncremental();
+
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'catchup' });
+    expect(recorder.events).toEqual(fullRunEvents('catchup'));
+    expect(recorder.uploadsAtResolve).toEqual([0]);
+  });
+
+  it.each([
+    { queue: 'a pending change', initialQueue: modifyQueue('notes/file-0.md') },
+    { queue: 'an empty queue', initialQueue: {} },
+  ])('bootstrap with an index but no last INC / FULL id and $queue runs a catchup FULL, never starting INC progress', async ({ initialQueue }) => {
+    const dropbox = makeFakeDropbox();
+    const recorder = makeRunRecorder(dropbox);
+    const { service } = makeHarness(makeVaultFiles(2), {
+      dropbox,
+      progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved,
+      initialIndex: { last_full_snapshot_id: null, last_inc_snapshot_id: null },
+      initialQueue,
+    });
+
+    const result = await service.runIncremental();
+
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'catchup', filesWritten: 2 });
+    expect(recorder.events).toEqual(fullRunEvents('catchup'));
+  });
+
+  it('logs full_started, full_phase per phase and full_committed with counts, no paths', async () => {
+    const logger = makeDebugLogger();
+    const { service } = makeHarness(makeVaultFiles(3), { logger });
+
+    const result = await service.runFull({ reason: 'manual' });
+
+    expect(debugPayloads(logger, 'full_started')).toEqual([{ reason: 'manual', chain_length: null }]);
+    expect(debugPayloads(logger, 'full_phase')).toEqual([
+      { phase: 'reading', total: 3, ms: expect.any(Number) },
+      { phase: 'uploading', total: 3, ms: expect.any(Number) },
+      { phase: 'committing', total: 1, ms: expect.any(Number) },
+    ]);
+    expect(debugPayloads(logger, 'full_committed')).toEqual([{
+      snapshot_id: result.committed?.manifest.id,
+      file_count: 3,
+      blob_count: 3,
+      ms: expect.any(Number),
+    }]);
+    expect(debugPayloads(logger, 'full_failed')).toEqual([]);
+    expect(JSON.stringify(lifecyclePayloads(logger))).not.toContain('notes/');
+  });
+
+  it('full_committed counts unique blobs, not files', async () => {
+    const logger = makeDebugLogger();
+    const same = new TextEncoder().encode('same');
+    const { service } = makeHarness(new Map([['notes/a.md', same], ['notes/b.md', same]]), { logger });
+
+    await service.runFull();
+
+    expect(debugPayloads(logger, 'full_committed')).toEqual([
+      expect.objectContaining({ file_count: 2, blob_count: 1 }),
+    ]);
+  });
+
+  it('a thrown FULL logs full_failed {reason, code, ms} and rethrows the same error', async () => {
+    const logger = makeDebugLogger();
+    const { service } = makeHarness(makeVaultFiles(2), { logger, conflictOnCall: 1 });
+
+    const thrown: unknown = await service.runFull({ reason: 'manual' }).catch((err: unknown) => err);
+
+    expect(thrown).toBeInstanceOf(ConflictError);
+    expect(debugPayloads(logger, 'full_failed')).toEqual([
+      { reason: 'manual', code: 'DEVICE_CONFLICT', ms: expect.any(Number) },
+    ]);
+    expect(debugPayloads(logger, 'full_committed')).toEqual([]);
+  });
+
+  it('full_failed carries no path even when the error message holds one', async () => {
+    const logger = makeDebugLogger();
+    const { service, vault } = makeHarness(makeVaultFiles(2), { logger });
+    vault.readBytes.mockRejectedValueOnce(new Error('cannot read notes/file-0.md'));
+
+    await expect(service.runFull()).rejects.toThrow('cannot read notes/file-0.md');
+
+    expect(debugPayloads(logger, 'full_failed')).toEqual([
+      { reason: 'scheduled', code: 'Error', ms: expect.any(Number) },
+    ]);
+    expect(JSON.stringify(lifecyclePayloads(logger))).not.toContain('notes/');
+  });
+
+  it('keeps the existing FULL info lines unchanged', async () => {
+    const logger = makeDebugLogger();
+    const { service } = makeHarness(makeVaultFiles(150), { logger });
+
+    await service.runFull();
+
+    const infos = logger.info.mock.calls.map((c) => c[0] as string);
+    const time = '\\d{2}:\\d{2}:\\d{2}';
+    expect(infos).toHaveLength(4);
+    expect(infos[0]).toMatch(new RegExp(`^Starting full backup at ${time}$`));
+    expect(infos[1]).toMatch(new RegExp(`^full backup progress: 100/150 blobs at ${time}$`));
+    expect(infos[2]).toMatch(new RegExp(`^full backup done at ${time}$`));
+    expect(infos[3]).toBe('150 files written');
   });
 });
 
