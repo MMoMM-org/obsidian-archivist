@@ -79,6 +79,43 @@ describe('ArchivistPlugin lifecycle', () => {
     expect(view?.deps.historyLoader).toBe(plugin._historyLoader);
   });
 
+  describe('BackupService wiring (spec 004)', () => {
+    /** The constructor deps are private; the wiring is only observable through them. */
+    type WiredDeps = {
+      listSnapshotEntries: (() => Promise<unknown[]>) | null;
+      onChainCorruptionDetected: ((info: unknown) => void) | null;
+    };
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('wires listSnapshotEntries lazily to the ManifestCache built after BackupService', async () => {
+      await plugin.onload();
+      const cache = plugin._manifestCache;
+      if (cache === null) throw new Error('onload did not wire the manifest cache');
+      const entries = [{ id: '2026-04-24T10-00-full' }];
+      const list = vi.spyOn(cache, 'listSnapshotsNewestFirst').mockResolvedValue(entries as never);
+
+      const deps = plugin._backupService as unknown as WiredDeps;
+
+      await expect(deps.listSnapshotEntries?.()).resolves.toBe(entries);
+      expect(list).toHaveBeenCalledOnce();
+    });
+
+    it('onChainCorruptionDetected still shows the CHAIN_RECOVERY banner', async () => {
+      await plugin.onload();
+      const deps = plugin._backupService as unknown as WiredDeps;
+
+      deps.onChainCorruptionDetected?.({
+        missingId: null, referrerId: 'x', walkedDepth: 0, reason: 'missing_manifest',
+      });
+
+      const codes = plugin._noticeCenter?.getPersistentBanners().map((b) => b.code);
+      expect(codes).toContain('CHAIN_RECOVERY');
+    });
+  });
+
   describe('archivist-oauth callback and the manifest cache (ADR-9)', () => {
     const SECRET_ID = 'archivist-dropbox-tokens';
     const storedTokens = (email: string) => JSON.stringify({

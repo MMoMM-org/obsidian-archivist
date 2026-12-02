@@ -274,8 +274,9 @@ export class BackupService {
    * the session. If it's missing, the local chain is desynced from Dropbox
    * (user nuked the folder, restored an old backup, GC ran wild, ...) and
    * stacking another INC just deepens the orphan chain. Falling back to
-   * FULL re-bootstraps. Flips to true after the first probe so steady-state
-   * INCs don't pay the extra round-trip.
+   * FULL re-bootstraps. Flips to true once the check passes or its repair
+   * FULL commits, so steady-state INCs don't pay the extra round-trip; a
+   * failed check or repair leaves it false and the next run checks again.
    *
    * Probes the *parent manifest*, not just HEAD.json — HEAD existing tells
    * us nothing about whether the manifest IT points to (or our local index
@@ -546,9 +547,8 @@ export class BackupService {
           await this.vaultIdentity.claimRemote(ownership.localId);
           this.markVaultOwnershipClaimed(ownership.localId);
         } catch (err) {
-          this.logger.warn('vault_meta_claim_failed', {
-            error: err instanceof Error ? err.message : String(err),
-          });
+          // Code only: adapter errors carry the plugin-folder path (CON-1).
+          this.logger.warn('vault_meta_claim_failed', { code: errCode(err) });
         }
       }
 
@@ -603,9 +603,11 @@ export class BackupService {
     // inherit a broken parent link, so re-bootstrap with a `chain_repair`
     // FULL. Length alone is never damage: an intact chain seeds chainLength,
     // and the chain-limit promotion below bounds it (spec 004, ADR-1/2/3).
+    // The check stays pending until it passes or a repair FULL commits: a
+    // listing error or a failed repair makes the next run check again rather
+    // than append an INC to the damaged chain.
     if (!this.dropboxChainVerified) {
       const result = await this.checkChainOnce(parentId);
-      this.dropboxChainVerified = true;
       if (result.status === 'damaged') {
         this.logger.warn('dropbox_chain_broken_falling_back_to_full', {
           missing_id: result.missingId,
@@ -621,8 +623,11 @@ export class BackupService {
           walkedDepth: result.walkedDepth,
           reason: result.reason,
         });
-        return this.runFull({ ...opts, reason: 'chain_repair' });
+        const repaired = await this.runFull({ ...opts, reason: 'chain_repair' });
+        this.dropboxChainVerified = true;
+        return repaired;
       }
+      this.dropboxChainVerified = true;
       this.chainLength = chainCheckLength(result);
     }
 

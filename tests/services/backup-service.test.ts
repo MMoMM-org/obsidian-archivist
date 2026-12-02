@@ -2159,6 +2159,26 @@ describe('BackupService — vault-identity guard', () => {
     expect(vaultIdentity.claimRemote).toHaveBeenCalledWith('loc-id-fresh');
   });
 
+  it('a failed fresh-folder claim warns with the error code only, never the path-bearing message', async () => {
+    const vaultIdentity = makeFakeVaultIdentity({
+      kind: 'fresh-folder',
+      localId: 'loc-id-fresh',
+    });
+    const pathError = Object.assign(
+      new Error('ENOENT: /Users/someone/Vault/.obsidian/plugins/archivist/vault_id.json'),
+      { code: 'ENOENT' },
+    );
+    vaultIdentity.claimRemote.mockRejectedValueOnce(pathError);
+    const warn = vi.fn();
+    const logger: Logger = { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() };
+    const { service } = makeHarness(makeVaultFiles(2), { vaultIdentity, logger });
+
+    await service.runFull();
+
+    expect(warn).toHaveBeenCalledWith('vault_meta_claim_failed', { code: 'ENOENT' });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('/Users/someone');
+  });
+
   it('runFull on consistent ok state does NOT claim again (idempotent on populated meta)', async () => {
     const vaultIdentity = makeFakeVaultIdentity({ kind: 'ok' });
     const { service } = makeHarness(makeVaultFiles(2), { vaultIdentity });
@@ -2690,6 +2710,63 @@ describe('BackupService — chain check and chain-limit FULL (Cluster G)', () =>
       code: 'Error',
       ms: expect.any(Number),
     });
+  });
+
+  it('a failed chain_repair FULL leaves the check pending: the next run raises the banner and repairs again', async () => {
+    const h = chainHarness({
+      incs: 5,
+      listing: true,
+      mutate: (dropbox, chain) => { dropbox.store.delete(manifestPath(chain.ids[1])); },
+    });
+    const failure = new Error('upload failed');
+    h.dropbox.uploadJson.mockRejectedValueOnce(failure);
+
+    await expect(h.service.runIncremental()).rejects.toBe(failure);
+    expect(h.onChainCorruptionDetected).toHaveBeenCalledTimes(1);
+
+    const result = await h.service.runIncremental();
+
+    expect(h.onChainCorruptionDetected).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'chain_repair' });
+    expect(result.committed?.manifest.type).toBe('full');
+  });
+
+  it('a successful chain_repair FULL ends the check: the next run is a plain INC without a new check', async () => {
+    const h = chainHarness({
+      incs: 5,
+      listing: true,
+      mutate: (dropbox, chain) => { dropbox.store.delete(manifestPath(chain.ids[1])); },
+    });
+
+    await h.service.runIncremental();
+    await h.pluginStore.saveQueue({ entries: [queueEntry('notes/file-1.md')] });
+    const result = await h.service.runIncremental();
+
+    expect(h.onChainCorruptionDetected).toHaveBeenCalledTimes(1);
+    expect(h.listFolder).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ kind: 'inc', fullReason: null });
+  });
+
+  it('a chain-check listing failure resolves no kind and leaves the check pending for the next run', async () => {
+    const h = chainHarness({ incs: 5, listing: true, recorder: makeRunRecorder });
+    const failure = new Error('network down');
+    h.listFolder?.mockRejectedValueOnce(failure);
+    h.recorder?.reset();
+
+    await expect(h.service.runIncremental()).rejects.toBe(failure);
+
+    expect(h.recorder?.events).toEqual([]);
+    expect(h.logger.debug).not.toHaveBeenCalledWith('chain_check_done', expect.anything());
+
+    const result = await h.service.runIncremental();
+
+    expect(h.listFolder).toHaveBeenCalledTimes(2);
+    expect(h.logger.debug).toHaveBeenCalledWith('chain_check_done', expect.objectContaining({
+      status: 'intact',
+      length: 5,
+    }));
+    expect(result).toMatchObject({ kind: 'inc', fullReason: null });
+    expect(h.recorder?.events.filter((e) => e.startsWith('resolved:'))).toEqual(['resolved:inc:null']);
   });
 
   it('runIncremental builds vaultPathSet once instead of n×m linear scans (M8)', async () => {
