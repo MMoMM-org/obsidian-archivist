@@ -1,3 +1,13 @@
+## [0.16.0](https://github.com/MMoMM-org/obsidian-archivist/compare/0.15.3...0.16.0) (2026-12-02)
+
+### Features
+
+* **backup:** bound backup chains with a chain-limit full backup ([#146](https://github.com/MMoMM-org/obsidian-archivist/issues/146)) ([#179](https://github.com/MMoMM-org/obsidian-archivist/issues/179)) ([4198e7e](https://github.com/MMoMM-org/obsidian-archivist/commit/4198e7eea103b2acafa17014d4c24d6f58af50db)), closes [#141](https://github.com/MMoMM-org/obsidian-archivist/issues/141) [#141](https://github.com/MMoMM-org/obsidian-archivist/issues/141) [#141](https://github.com/MMoMM-org/obsidian-archivist/issues/141) [#141](https://github.com/MMoMM-org/obsidian-archivist/issues/141) [#141](https://github.com/MMoMM-org/obsidian-archivist/issues/141) [#141](https://github.com/MMoMM-org/obsidian-archivist/issues/141)
+
+### Bug Fixes
+
+* **logging:** keep error messages out of default-level logs ([#180](https://github.com/MMoMM-org/obsidian-archivist/issues/180)) ([#182](https://github.com/MMoMM-org/obsidian-archivist/issues/182)) ([0a15315](https://github.com/MMoMM-org/obsidian-archivist/commit/0a15315163b4dea3cca8d469f177f05c211fd23b))
+
 ## [0.15.3](https://github.com/MMoMM-org/obsidian-archivist/compare/0.15.2...0.15.3) (2026-12-01)
 
 ### Bug Fixes
