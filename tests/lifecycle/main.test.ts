@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { App, WorkspaceLeaf } from '../fixtures/obsidian-mock';
 // 'obsidian' is aliased to tests/fixtures/obsidian-mock.ts in vitest.config.ts
 // so src/main.ts receives the mock when imported here.
-import ArchivistPlugin from '../../src/main';
+import ArchivistPlugin, { LazyDropboxProxy } from '../../src/main';
+import type { DropboxClient } from '../../src/infra/DropboxClient';
 import { FILE_VERSIONS_VIEW_TYPE } from '../../src/ui/FileVersionsView';
 import { OAuthConnectFlow } from '../../src/ui/OAuthConnectFlow';
 
@@ -126,5 +127,19 @@ describe('ArchivistPlugin lifecycle', () => {
     vi.spyOn(plugin, 'loadData').mockResolvedValue(null);
     const settings = await plugin.loadSettings();
     expect(settings).toEqual({});
+  });
+});
+
+// The proxy is cast `as unknown as DropboxClient`, so a missing forwarder
+// passes typecheck and every fake but throws "not a function" in production.
+describe('LazyDropboxProxy', () => {
+  it('forwards downloadJsonMeasured to the real client', async () => {
+    const measured = { value: { a: 1 }, bytes: 7, downloadMs: 3, parseMs: 1 };
+    const downloadJsonMeasured = vi.fn(async () => measured);
+    const proxy = new LazyDropboxProxy();
+    proxy.set({ downloadJsonMeasured } as unknown as DropboxClient);
+
+    await expect(proxy.downloadJsonMeasured('/x.json', { corruptionCode: 'C' })).resolves.toBe(measured);
+    expect(downloadJsonMeasured).toHaveBeenCalledWith('/x.json', { corruptionCode: 'C' });
   });
 });

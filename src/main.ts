@@ -73,7 +73,8 @@ export { BACKUP_BROWSER_VIEW_TYPE };
 // Lazy Dropbox proxy — delegates every call to the real client once constructed.
 // Passed to services that need a DropboxClient reference at construction time
 // but where the actual SDK may not yet be initialised (no tokens on first run).
-class LazyDropboxProxy {
+// Exported for its forwarder test only.
+export class LazyDropboxProxy {
   private real: DropboxClient | null = null;
 
   set(client: DropboxClient): void {
@@ -99,6 +100,12 @@ class LazyDropboxProxy {
 
   downloadJson<T>(...args: Parameters<DropboxClient['downloadJson']>): ReturnType<DropboxClient['downloadJson']> {
     return this.client.downloadJson<T>(...args);
+  }
+
+  downloadJsonMeasured<T>(
+    ...args: Parameters<DropboxClient['downloadJsonMeasured']>
+  ): ReturnType<DropboxClient['downloadJsonMeasured']> {
+    return this.client.downloadJsonMeasured<T>(...args);
   }
 
   listFolder(...args: Parameters<DropboxClient['listFolder']>): ReturnType<DropboxClient['listFolder']> {

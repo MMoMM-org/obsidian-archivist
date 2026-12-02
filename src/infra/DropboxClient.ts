@@ -117,6 +117,21 @@ export interface DropboxClientOptions {
     requestsPerSecond?: number;
     burst?: number;
   };
+  /** Clock for `downloadJsonMeasured` timings. Defaults to `Date.now`. */
+  now?: () => number;
+}
+
+export interface DownloadJsonOptions {
+  isManifestEndpoint?: boolean;
+  corruptionCode?: string;
+}
+
+/** A parsed JSON download with its body size and transfer/parse times. */
+export interface MeasuredJson<T> {
+  value: T;
+  bytes: number;
+  downloadMs: number;
+  parseMs: number;
 }
 
 export interface ListFolderEntry {
@@ -345,6 +360,7 @@ export class DropboxClient {
   private readonly singleShotMaxBytes: number;
   private readonly uploadChunkBytes: number;
   private readonly retryOptions: RetryOptions;
+  private readonly now: () => number;
 
   // Single-flight guard: if two operations both hit 401 in parallel (or a
   // proactive refresh races a reactive one), we coalesce onto one in-flight
@@ -371,6 +387,7 @@ export class DropboxClient {
     this.logger = logger;
     this.singleShotMaxBytes = options.singleShotMaxBytes ?? DEFAULT_SINGLE_SHOT_MAX_BYTES;
     this.uploadChunkBytes = options.uploadChunkBytes ?? DEFAULT_UPLOAD_CHUNK_BYTES;
+    this.now = options.now ?? (() => Date.now());
     this.retryOptions = {
       isRetryable: (e) => e instanceof ArchivistError && e.retryable,
       ...options.retry,
@@ -443,21 +460,29 @@ export class DropboxClient {
     );
   }
 
-  async downloadJson<T>(
-    path: string,
-    opts?: { isManifestEndpoint?: boolean; corruptionCode?: string },
-  ): Promise<T> {
+  async downloadJson<T>(path: string, opts?: DownloadJsonOptions): Promise<T> {
+    return (await this.downloadJsonMeasured<T>(path, opts)).value;
+  }
+
+  /**
+   * `downloadJson` plus the body size and a transfer/parse time split (#141).
+   * `downloadMs` covers the SDK call and body read; `parseMs` covers decode + JSON.parse.
+   */
+  async downloadJsonMeasured<T>(path: string, opts?: DownloadJsonOptions): Promise<MeasuredJson<T>> {
     const isManifestEndpoint = opts?.isManifestEndpoint ?? false;
     const corruptionCode = opts?.corruptionCode;
     return await this.runOp(
       async () => {
+        const t0 = this.now();
         const resp = await this.sdk.filesDownload({ path: normalizeApiPath(path) });
         const bytes = await extractBytes(resp.result as FileDownloadResult);
-        // Guarded JSON.parse — the wrapper throws SyntaxError which the outer
-        // classifyError converts to CorruptionError | NetworkError based on
+        const t1 = this.now();
+        // Parse stays inside runOp: the SyntaxError is classified by
+        // classifyError into CorruptionError | NetworkError based on
         // isManifestEndpoint / corruptionCode.
         const text = new TextDecoder('utf-8').decode(bytes);
-        return JSON.parse(text) as T;
+        const value = JSON.parse(text) as T;
+        return { value, bytes: bytes.length, downloadMs: t1 - t0, parseMs: this.now() - t1 };
       },
       { endpoint: 'files_download_json', isManifestEndpoint, corruptionCode },
     );
