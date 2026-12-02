@@ -20,12 +20,38 @@ incrementals overnight".
   devices designated for the same vault folder is a misconfiguration that
   the plugin detects and warns about, but doesn't prevent.
 - **Full backup cadence + day + time** schedule the next full backup. A
-  weekly full + 15-minute incrementals is a reasonable starting point and
-  keeps the manifest chain length manageable.
+  weekly full + 15-minute incrementals is a reasonable starting point.
+  The schedule alone does not bound the chain: a busy week at 15-minute
+  incrementals can produce several hundred incremental backups before
+  the next scheduled full. **Full backup after incremental backups**
+  (below) is what keeps the chain short.
 - **Incremental backup interval** is how often the scheduler considers
   running an incremental. Real backups only happen if the change detector
   has observed at least one vault edit since the last commit — quiet
   intervals are skipped without touching Dropbox.
+- **Full backup after incremental backups** (default 200, range 50–500,
+  whole numbers only) caps the length of a backup chain. A chain is one
+  full backup plus the incremental backups that follow it. Once the
+  current chain holds this many incremental backups, the next backup
+  that would have been incremental runs as a full backup instead and
+  starts a new chain. Scheduled full backups still run as before; a
+  full backup for either reason resets the count.
+
+  The trade-off is restore speed against the cost of full backups. To
+  restore a version, Archivist reads every manifest from that version
+  back to its full backup — at most limit + 1 manifests. A lower value
+  keeps restores and the Backup Browser fast; a higher value means fewer
+  full backups. A full backup currently re-uploads every file in the
+  vault (tracked in
+  [#178](https://github.com/MMoMM-org/obsidian-archivist/issues/178)),
+  which is why the default is 200 rather than lower. Lower it if
+  restores feel slow on a large vault with frequent edits; raise it if
+  full backups take too long or use too much bandwidth.
+
+  A change applies from the next backup on. If the current chain is
+  already longer than the new value, the next backup is a full backup.
+  Snapshots in chains made before the change keep their length until
+  retention prunes them.
 - The **Active window** (off by default) restricts both fulls and
   incrementals to a daily time range. Turn it on if you don't want backups
   running during work hours (e.g. limited bandwidth) or want to suppress
@@ -47,8 +73,9 @@ matches one of the profiles below.
   change detector as often.
 - **Large vault (5 000+ files, lots of attachments).** Raise
   `chunk_size_mb` to 16 or 32 if you have generous upload bandwidth —
-  fewer round-trips per large file. Keep `full_cadence` weekly so the
-  manifest chain stays bounded. Watch
+  fewer round-trips per large file. Every full backup re-uploads the
+  whole vault, so keep `full_cadence` weekly and leave
+  `chain_limit_incs` at the default unless restores are slow. Watch
   *Estimated storage in use* in the settings tab; tune retention windows
   if it climbs faster than expected.
 - **Bandwidth-constrained (slow upload, metered connection).** Turn
