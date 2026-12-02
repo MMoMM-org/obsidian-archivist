@@ -190,7 +190,7 @@ export class ArchivistSettingTab extends PluginSettingTab {
     } catch (err) {
       this.deps.logger.error('setting_apply_failed', {
         key,
-        error: err instanceof Error ? err.message : String(err),
+        error: err,
       });
       return false;
     }
@@ -232,7 +232,7 @@ export class ArchivistSettingTab extends PluginSettingTab {
       changed = this.applyFetched(fetched, writesAtStart !== this.designatedWrites);
     } catch (err) {
       this.deps.logger.warn('settings_refresh_failed', {
-        error: err instanceof Error ? err.message : String(err),
+        error: err,
       });
     }
     if ((changed || force) && !this.disposed) this.scheduleUpdate();

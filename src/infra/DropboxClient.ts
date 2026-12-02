@@ -668,7 +668,7 @@ export class DropboxClient {
       // token truly is unrecoverable — surfacing this proactive miss as a
       // warn scares users for an event the system handles automatically.
       this.logger.debug('proactive_refresh_failed', {
-        error: err instanceof Error ? err.message : String(err),
+        error: err,
       });
     }
   }
@@ -718,7 +718,7 @@ export class DropboxClient {
       // Log with a stable key and a safe message so request bodies embedded in
       // `err` never land in the log.
       this.logger.warn('tokens_save_after_refresh_failed', {
-        error: err instanceof Error ? err.message : String(err),
+        error: err,
       });
     }
   }

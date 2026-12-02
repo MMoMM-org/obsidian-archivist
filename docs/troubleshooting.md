@@ -163,11 +163,15 @@ Archivist logs to Obsidian's developer console. To open it:
 - **Windows / Linux**: **Ctrl + Shift + I**.
 
 Filter the console for `[archivist]` to drop unrelated Obsidian noise.
-Default-mode logs are minimal and contain no path data. For a fuller
-trace, toggle **Settings → Archivist → Advanced → Diagnostic logging**
-on before reproducing the issue, then turn it back off afterward —
-the toggle exposes per-file paths and FSM/cache transitions, which is
-exactly the kind of detail a maintainer needs to follow what happened.
+Default-mode logs are minimal and contain no path data: a failed
+operation logs only the error's name and code (for example
+`{ name: 'Error', code: 'ENOENT' }`), never its message, because error
+messages often quote file paths. For a fuller trace, toggle
+**Settings → Archivist → Advanced → Diagnostic logging** on before
+reproducing the issue, then turn it back off afterward — the toggle
+exposes per-file paths, full error messages and FSM/cache transitions,
+which is exactly the kind of detail a maintainer needs to follow what
+happened.
 
 With diagnostic logging on, the command palette also offers
 **Archivist: Show diagnostics** — a one-page summary of backup, chain

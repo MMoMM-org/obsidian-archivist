@@ -176,7 +176,7 @@ async function runRepairIndex(deps: RepairCommandsDeps): Promise<void> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     deps.notify(S.REPAIR_INDEX_FAILED(msg), { timeout: 10_000 });
-    deps.logger.warn('repair_index_command_failed', { error: msg });
+    deps.logger.warn('repair_index_command_failed', { error: err });
   }
 }
 
@@ -188,7 +188,7 @@ async function runClearGcLock(deps: RepairCommandsDeps): Promise<void> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     deps.notify(S.GC_LOCK_CLEAR_FAILED(msg), { timeout: 10_000 });
-    deps.logger.warn('clear_gc_lock_command_failed', { error: msg });
+    deps.logger.warn('clear_gc_lock_command_failed', { error: err });
   }
 }
 
@@ -219,7 +219,7 @@ async function runGcOrphanContent(deps: RepairCommandsDeps): Promise<void> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     deps.notify(S.GC_FAILED(msg), { timeout: 10_000 });
-    deps.logger.warn('gc_orphan_content_command_failed', { error: msg });
+    deps.logger.warn('gc_orphan_content_command_failed', { error: err });
   }
 }
 
@@ -281,7 +281,7 @@ async function runRetentionDryRun(deps: RetentionCommandsDeps): Promise<void> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     deps.notify(S.RETENTION_DRY_RUN_FAILED(msg), { timeout: 10_000 });
-    deps.logger.warn('retention_dry_run_failed', { error: msg });
+    deps.logger.warn('retention_dry_run_failed', { error: err });
   }
 }
 
@@ -318,7 +318,7 @@ async function runRetentionNow(deps: RetentionCommandsDeps): Promise<void> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     deps.notify(S.RETENTION_RUN_FAILED(msg), { timeout: 10_000 });
-    deps.logger.warn('retention_run_now_failed', { error: msg });
+    deps.logger.warn('retention_run_now_failed', { error: err });
   }
 }
 
@@ -398,6 +398,6 @@ async function runVerifyOwnership(deps: VerifyVaultOwnershipCommandDeps): Promis
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     deps.notify(S.VERIFY_OWNERSHIP_FAILED(msg), { timeout: 10_000 });
-    deps.logger.warn('verify_ownership_command_failed', { error: msg });
+    deps.logger.warn('verify_ownership_command_failed', { error: err });
   }
 }

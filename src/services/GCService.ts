@@ -227,7 +227,7 @@ export class GCService {
         deleted.push(entry.path);
       } catch (err) {
         this.logger.warn('gc_delete_failed', {
-          error: err instanceof Error ? err.message : String(err),
+          error: err,
         });
       }
     }
@@ -259,7 +259,7 @@ export class GCService {
       await this.dropbox.deleteV2(this.lockPath);
     } catch (err) {
       this.logger.warn('gc_lock_remove_failed', {
-        error: err instanceof Error ? err.message : String(err),
+        error: err,
       });
     }
   }
