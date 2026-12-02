@@ -1,6 +1,6 @@
 ---
 title: "Phase 2: BackupService chain logic and FULL reasons"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 2
 ---
@@ -37,7 +37,7 @@ phase: 2
 
 Makes BackupService bound the chain, separate damage from length, and report and log every FULL with its reason.
 
-- [ ] **T2.1 Chain check, chain length and chain-limit promotion** `[activity: backend-domain]`
+- [x] **T2.1 Chain check, chain length and chain-limit promotion** `[activity: backend-domain]`
 
   1. Prime: `[ref: SDD/ADR-1, ADR-2, ADR-3]` `[ref: SDD/Implementation Examples]` `[ref: SDD/Error Handling]`
   2. Test (`tests/services/backup-service.test.ts`; rewrite `seedChain` so ids are valid timestamps for any count (today hours overflow from i ≥ 1 440, ids fail the regex from i ≥ 4 500); harness gains optional `listSnapshotEntries` (+ `listFolder` on the fake when set) and `chainLimit`; existing tests without them keep the per-link path):
@@ -55,11 +55,11 @@ Makes BackupService bound the chain, separate damage from length, and report and
   3. Implement: in `BackupService` replace `walkChainToFull` usage with `checkChain`; add `chainLength`; place the promotion after the empty-queue / empty-after-reconcile short-circuits and before `progress.start({kind:'inc'})` (settings read per run); pass `reason` to `onChainCorruptionDetected`; delete `CHAIN_WALK_MAX_DEPTH`, `CHAIN_WALK_DEPTH_WARN`, `walkChainToFull`, the depth-warn line and their comments; add `listSnapshotEntries?` to `BackupServiceDeps`
   4. Validate: backup-service tests pass; no remaining reference to `depth_exceeded` or `walkChainToFull` in `src/`; lint; typecheck
   5. Success:
-     - [ ] Long intact chains never raise the banner `[ref: PRD/F3 AC1, AC2]`
-     - [ ] Real damage still does, with a `chain_repair` FULL `[ref: PRD/F3 AC3]`
-     - [ ] Chain-limit FULL at, and only at, the limit `[ref: PRD/F1 AC1, AC2, AC4, AC5; F2 AC4]`
+     - [x] Long intact chains never raise the banner `[ref: PRD/F3 AC1, AC2]`
+     - [x] Real damage still does, with a `chain_repair` FULL `[ref: PRD/F3 AC3]`
+     - [x] Chain-limit FULL at, and only at, the limit `[ref: PRD/F1 AC1, AC2, AC4, AC5; F2 AC4]`
 
-- [ ] **T2.2 FULL reason, effective kind and lifecycle lines** `[activity: backend-domain]`
+- [x] **T2.2 FULL reason, effective kind and lifecycle lines** `[activity: backend-domain]`
 
   1. Prime: `[ref: SDD/ADR-4, ADR-7, ADR-8]` `[ref: SDD/Acceptance Criteria — F7]` `[ref: SDD/Implementation Examples — Kind resolution order]` `[ref: SDD/Implementation Gotchas — runFull inside runIncremental, onRunKindResolved once]`. Three `runFull` delegations exist today inside `runIncremental`: index null (L527-529), chain break (L569), `parentId === null` inside the INC try after `progress.start` (L690-695)
   2. Test (`tests/services/backup-service.test.ts`):
@@ -71,9 +71,9 @@ Makes BackupService bound the chain, separate damage from length, and report and
   3. Implement: use `FullReason` from `src/model/FullReason.ts`; `runFull` opts `reason`; result fields; `onRunKindResolved?` dep; lifecycle lines at the existing `progress.setPhase` points; `catch` + rethrow for `full_failed` using `errCode()`
   4. Validate: all backup-service and integration tests pass; lint; typecheck
   5. Success:
-     - [ ] Every FULL reports and logs its reason `[ref: PRD/F7 AC1, AC2, AC3]`
-     - [ ] Effective kind available for success and failure attribution `[ref: PRD/F4 AC1, AC2]`
+     - [x] Every FULL reports and logs its reason `[ref: PRD/F7 AC1, AC2, AC3]`
+     - [x] Effective kind available for success and failure attribution `[ref: PRD/F4 AC1, AC2]`
 
-- [ ] **T2.3 Phase Validation** `[activity: validate]`
+- [x] **T2.3 Phase Validation** `[activity: validate]`
 
   - Run `npm test`, `npm run typecheck`, `npm run lint`. Check SDD Runtime View sequence against the code path. Confirm no `info`/`warn` line added (CON-1).

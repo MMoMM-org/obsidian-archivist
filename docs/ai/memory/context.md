@@ -5,7 +5,7 @@
 ## Current state (2026-12-02)
 
 - Latest release **0.15.3**, listed in the official community plugin registry.
-- **Spec 004 (`docs/XDD/specs/004-chain-depth-cap/`) is Ready** on branch `spec/146-chain-depth-cap`: covers #146 (chain-limit FULL, length ≠ damage, listing-based start-up check) and the remaining #141 diagnostics + privacy-safe `backup_failed`. Incremental tier, model tier hard. Phase 1 done (2026-12-02); next Phase 2 (BackupService). Note for Phase 2: ChainCheck `walkedDepth` counts INCs before the damaged link (old walk counted one more).
+- **Spec 004 (`docs/XDD/specs/004-chain-depth-cap/`) is Ready** on branch `spec/146-chain-depth-cap`: covers #146 (chain-limit FULL, length ≠ damage, listing-based start-up check) and the remaining #141 diagnostics + privacy-safe `backup_failed`. Incremental tier, model tier hard. Phases 1–2 done (2026-12-02); next Phase 3 (main.ts wiring, settings UI, browser timing). Note for T3.1: `onRunKindResolved` is not fired for errors before kind resolution — main.ts seeds the per-run kind from the FSM pending kind.
 - Open issues: #146 + #141 (spec 004), #178 (FULL re-uploads every blob — follow-up), #177 (dev-only audit findings, wait for upstream). P2: #165, #167. #153 settings icon. Needs the user: #73 (README screenshots). Priority labels: `P0-must` / `P1-should` / `P2-could`.
 - Local `node_modules` refreshed 2026-12-02 via a non-sandboxed `npm ci` (obsidian 1.14.4): `typecheck`, `lint`, `build` pass locally again.
 
