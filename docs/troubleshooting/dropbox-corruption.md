@@ -17,9 +17,10 @@ You'll typically notice one of:
    clicking it shows files from a different vault than the one you're
    currently using. This is what motivated this guide — see the [Cross-
    vault snapshot](#cross-vault-snapshot) recipe below.
-2. **"Backup chain incomplete"** error in the Backup Browser when
-   clicking a snapshot whose manifest no longer exists on Dropbox. The
-   row stays visible because `snapshot_index.json` still claims it.
+2. **"A backup history chain has a missing ancestor"** error in the
+   Backup Browser when clicking a snapshot whose manifest no longer
+   exists on Dropbox. The row stays visible because
+   `snapshot_index.json` still claims it.
 3. **Disk usage on Dropbox keeps growing** even though older snapshots
    were pruned by retention. Likely orphan content blobs that the GC
    sweep didn't reach yet.
@@ -46,9 +47,16 @@ is what the dev console shows just before:
 ```
 [archivist] backup_failed
 code: VAULT_ID_MISMATCH
-message: Vault identity mismatch: local vault_id <A> does not match
-         Dropbox vault_meta.vault_id <B> (registered to "<your-vault>").
+kind: inc
+reason: null
+ms: 412
+permanent: true
 ```
+
+`backup_failed` carries codes only. The two vault ids are shown in the
+modal when you click the status-bar triangle; with **Diagnostic
+logging** on, the raw error text also appears in the
+`backup_failed_detail` line that follows.
 
 **Root cause.** The plugin's local `data.json` was reset (most often
 because you deleted a duplicate Archivist install while the plugin
@@ -126,10 +134,18 @@ remaining rows show the correct vault's files.
 **Note on chain integrity.** If the deleted snapshot was the parent of a
 later inc, the chain becomes broken at that join point. The plugin's
 existing auto-recovery (see ADRs in `docs/XDD/specs/001-archivist-plugin/
-solution.md`) detects this and runs a fresh full backup at the next
-opportunity, which re-anchors the chain. You don't need to do anything
-manual; the auto-recovery banner will appear in the Backup Browser when
-this happens.
+solution.md`) detects this at the next plugin start and runs a fresh
+full backup, which re-anchors the chain. You don't need to do anything
+manual; the *Backup chain incomplete on Dropbox* banner appears while
+the recovery full backup runs.
+
+The banner means real damage only: a manifest in the chain is missing,
+a parent link loops back, or an incremental backup has no parent. The
+console shows `dropbox_chain_broken_falling_back_to_full` with the
+cause in `reason`. A long chain is not damage — when the chain reaches
+**Full backup after incremental backups**, Archivist starts a new chain
+with a full backup and shows no banner (see
+[Settings reference → Backup schedule](../settings-reference.md#backup-schedule)).
 
 ## Phantom snapshot row that won't go away
 
@@ -225,8 +241,9 @@ Archivist deliberately probes a few paths for absence:
 
 - Garbage collection probes `gc_lock.json` to see whether another
   device is already running a sweep. The common case is "no lock" → 409.
-- Startup recovery probes `gc_lock.json`, `HEAD.json`, and the parent
-  manifest on first run to decide whether the chain is intact.
+- Startup recovery probes `gc_lock.json` and `HEAD.json` on first run.
+  The chain check itself lists the snapshot folder once and downloads a
+  manifest only when the snapshot index does not know it yet.
 
 Each probe catches the 409 internally and proceeds. The browser's
 network panel logs the HTTP status before the application sees the

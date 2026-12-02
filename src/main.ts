@@ -24,6 +24,13 @@ import { MaintenanceScheduler } from './services/MaintenanceScheduler';
 import { StorageProbe } from './services/StorageProbe';
 import { ManifestCache } from './services/ManifestCache';
 import {
+  bookRunFailure,
+  bookRunSuccess,
+  createRunKindTracker,
+  logRunFailure,
+  startBackupRun,
+} from './services/backupRunOutcome';
+import {
   clearCacheOnAccountChange,
   clearCacheWithNotice,
   createManifestPersistence,
@@ -73,7 +80,8 @@ export { BACKUP_BROWSER_VIEW_TYPE };
 // Lazy Dropbox proxy — delegates every call to the real client once constructed.
 // Passed to services that need a DropboxClient reference at construction time
 // but where the actual SDK may not yet be initialised (no tokens on first run).
-class LazyDropboxProxy {
+// Exported for its forwarder test only.
+export class LazyDropboxProxy {
   private real: DropboxClient | null = null;
 
   set(client: DropboxClient): void {
@@ -99,6 +107,12 @@ class LazyDropboxProxy {
 
   downloadJson<T>(...args: Parameters<DropboxClient['downloadJson']>): ReturnType<DropboxClient['downloadJson']> {
     return this.client.downloadJson<T>(...args);
+  }
+
+  downloadJsonMeasured<T>(
+    ...args: Parameters<DropboxClient['downloadJsonMeasured']>
+  ): ReturnType<DropboxClient['downloadJsonMeasured']> {
+    return this.client.downloadJsonMeasured<T>(...args);
   }
 
   listFolder(...args: Parameters<DropboxClient['listFolder']>): ReturnType<DropboxClient['listFolder']> {
@@ -423,6 +437,17 @@ export default class ArchivistPlugin extends Plugin {
     // manifestCacheInvalidator above.
     const indexRebuilder: { rebuild: (() => Promise<void>) | null } = { rebuild: null };
 
+    // Late-bound ManifestCache for the chain check (spec 004, ADR-2): the
+    // cache is built in Step 9, after BackupService, so the service reaches
+    // the session-cached snapshot index through this holder.
+    const manifestCacheRef: { current: ManifestCache | null } = { current: null };
+
+    // Effective kind of the running backup (spec 004, ADR-4). Seeded from the
+    // FSM's pending backup at the start of each run and overridden by
+    // BackupService once it decides (an INC may become a FULL), so booking,
+    // toasts and log lines name what actually ran.
+    const runKind = createRunKindTracker();
+
     const backupService = new BackupService({
       dropbox: dropboxProxy as unknown as DropboxClient,
       vault: vaultAdapter,
@@ -439,12 +464,17 @@ export default class ArchivistPlugin extends Plugin {
       rebuildSnapshotIndex: () =>
         indexRebuilder.rebuild?.() ??
         Promise.reject(new Error('snapshot-index rebuilder not wired')),
-      // Surface chain-walk corruption recovery as a persistent banner so a
-      // long-running fall-back FULL doesn't look like the plugin hung. The
+      // Surface chain damage found by the start-up chain check (missing
+      // manifest, cycle, INC without parent) as a persistent banner so the
+      // long-running chain_repair FULL doesn't look like the plugin hung. The
       // banner clears below in the BACKUP_RUNNING success/failure handlers.
       onChainCorruptionDetected: () => {
         noticeCenter.showPersistent('CHAIN_RECOVERY', S.CHAIN_RECOVERY_BANNER);
       },
+      listSnapshotEntries: () =>
+        manifestCacheRef.current?.listSnapshotsNewestFirst() ??
+        Promise.reject(new Error('manifest cache not wired')),
+      onRunKindResolved: (kind, reason) => runKind.resolve(kind, reason),
       vaultIdentity,
       vaultPrefix,
       vaultName,
@@ -538,6 +568,7 @@ export default class ArchivistPlugin extends Plugin {
       }),
     });
     this._manifestCache = manifestCache;
+    manifestCacheRef.current = manifestCache;
     // One loader for both history surfaces (File versions view, Show history).
     const historyLoader = new HistoryLoader({ source: manifestCache, logger: this.logger });
     this._historyLoader = historyLoader;
@@ -634,6 +665,7 @@ export default class ArchivistPlugin extends Plugin {
     const surfaceBlockingConfigError = (
       reason: BlockReason,
       detail: string,
+      kind: 'inc' | 'full' = 'inc',
     ): void => {
       const bannerCode = reason === 'VAULT_META_CORRUPT'
         ? 'VAULT_META_CORRUPT'
@@ -662,7 +694,7 @@ export default class ArchivistPlugin extends Plugin {
         message: detail,
         stack: null,
         at: Date.now(),
-        kind: 'inc',
+        kind,
       };
     };
 
@@ -708,31 +740,30 @@ export default class ArchivistPlugin extends Plugin {
       if (!pending) return;
 
       const runStartedAt = Date.now();
-      const runReason = pending.type === 'full' ? pending.reason : null;
-      this.logger.debug('backup_run_started', { kind: pending.type, reason: runReason });
+      // Reset per run so a kind resolved by the previous run never leaks in.
+      runKind.begin(pending);
+      this.logger.debug('backup_run_started', { ...runKind.current() });
       void (async () => {
         try {
           // Appends a committed snapshot to the cached index (no ~3 MB index
           // download, ADR-4); a failed run invalidates it before rethrowing.
           const result = await runBackupWithCache(
             manifestCache,
-            () => (pending.type === 'full' ? backupService.runFull() : backupService.runIncremental()),
+            () => startBackupRun(backupService, pending),
             this.logger,
           );
-          this.logger.debug('backup_run_done', {
-            kind: pending.type,
-            reason: runReason,
-            files_written: result.filesWritten,
-            ms: Date.now() - runStartedAt,
+          // Booked from the effective kind: a chain_limit / chain_repair /
+          // catchup FULL that ran in place of a pending INC counts as a FULL.
+          const success = bookRunSuccess({
+            tracked: runKind.current(),
+            result,
+            lastCommit: lastCommitRef,
+            startedAt: runStartedAt,
+            now: Date.now(),
           });
-
-          const now = Date.now();
-          if (pending.type === 'full') {
-            lastCommitRef.full = now;
-            lastCommitRef.inc = null;
-          } else {
-            lastCommitRef.inc = now;
-          }
+          this.logger.debug('backup_run_done', { ...success.doneLog });
+          lastCommitRef.full = success.lastCommit.full;
+          lastCommitRef.inc = success.lastCommit.inc;
 
           // Clear the chain-recovery banner if it was raised — recovery FULL
           // just succeeded. Idempotent when no banner exists.
@@ -742,16 +773,15 @@ export default class ArchivistPlugin extends Plugin {
           // status-bar click stops opening a stale ErrorDetailsModal.
           noticeCenter.clearPersistent('BACKUP_ERROR');
           lastErrorRef.current = null;
-          noticeCenter.showSuccess(
-            pending.type === 'full'
-              ? { type: 'full' }
-              : { type: 'inc', fileCount: result.filesWritten },
-          );
+          noticeCenter.showSuccess(success.toast);
           await maintenanceScheduler.scheduleRetentionIfDue();
           fsm.onBackupSuccess();
         } catch (err) {
+          // Attributed to the effective kind: the resolved one, or the FSM's
+          // pending kind when the run failed before BackupService decided
+          // (e.g. a chain-check listing error).
+          const run = runKind.current();
           const msg = err instanceof Error ? err.message : String(err);
-          const stack = err instanceof Error ? (err.stack ?? null) : null;
           const isConflict = msg.includes('DEVICE_CONFLICT');
           const isQuota = msg.includes('QUOTA_EXCEEDED');
           const isAuthLost = msg.includes('TOKEN_REVOKED');
@@ -766,23 +796,19 @@ export default class ArchivistPlugin extends Plugin {
           if (configBlockReason !== null) {
             // Permanent error path — short-circuit ahead of the transient
             // banners so we don't double-handle.
-            const errCode = (err as ConfigError).code;
-            lastErrorRef.current = {
-              code: errCode,
-              message: msg,
-              stack,
-              at: Date.now(),
-              kind: pending.type,
-            };
-            this.logger.error('backup_failed', {
-              code: errCode,
-              kind: pending.type,
-              reason: runReason,
-              ms: Date.now() - runStartedAt,
-              message: msg,
-              stack,
+            // Codes only at error level (ADR-8): the raw message can quote
+            // vault paths, so it goes to the debug detail line and the
+            // user-opened ErrorDetailsModal.
+            const failure = bookRunFailure({
+              err,
+              code: (err as ConfigError).code,
               permanent: true,
+              run,
+              startedAt: runStartedAt,
+              now: Date.now(),
             });
+            lastErrorRef.current = failure.record;
+            logRunFailure(this.logger, failure);
             // Try to populate the recovery record for the modal — best
             // effort. If the consistency probe is reachable here we'll
             // get full local + remote IDs; otherwise the modal falls
@@ -812,7 +838,7 @@ export default class ArchivistPlugin extends Plugin {
               }
             })();
             noticeCenter.clearPersistent('CHAIN_RECOVERY');
-            surfaceBlockingConfigError(configBlockReason, msg);
+            surfaceBlockingConfigError(configBlockReason, msg, run.kind);
             fsm.onBackupBlocked(configBlockReason);
             return;
           }
@@ -831,24 +857,20 @@ export default class ArchivistPlugin extends Plugin {
             : isAuthLost ? 'AUTH_LOST'
             : 'NETWORK';
 
-          // Persist enough detail for the status-bar ErrorDetailsModal AND
-          // emit a logger.error so the dev console shows the actual cause —
-          // previously the catch only emitted an FSM transition (debug) and
-          // a generic toast, leaving users staring at "Network error — will
-          // retry automatically." with no way to find the real failure.
-          lastErrorRef.current = {
+          // Persist the full detail for the status-bar ErrorDetailsModal and
+          // log the failure: `error backup_failed` carries codes only, the
+          // raw message and stack go to `debug backup_failed_detail` (shown
+          // with Diagnostic logging on), since they can quote vault paths.
+          const failure = bookRunFailure({
+            err,
             code,
-            message: msg,
-            stack,
-            at: Date.now(),
-            kind: pending.type,
-          };
-          this.logger.error('backup_failed', {
-            code,
-            kind: pending.type,
-            message: msg,
-            stack,
+            permanent: false,
+            run,
+            startedAt: runStartedAt,
+            now: Date.now(),
           });
+          lastErrorRef.current = failure.record;
+          logRunFailure(this.logger, failure);
 
           // Recovery FULL itself failed — clear the chain-recovery banner so
           // the user isn't left staring at "running fresh full backup" while
@@ -864,7 +886,7 @@ export default class ArchivistPlugin extends Plugin {
           if (!isAuthLost && !isConflict && !isQuota) {
             noticeCenter.showPersistent(
               'BACKUP_ERROR',
-              S.BACKUP_ERROR_BANNER(pending.type, msg),
+              S.BACKUP_ERROR_BANNER(run.kind, msg),
               {
                 onDismiss: () => {
                   noticeCenter.clearPersistent('BACKUP_ERROR');
@@ -1400,6 +1422,7 @@ export default class ArchivistPlugin extends Plugin {
         schedule: (fn, ms) => { window.setTimeout(fn, ms); },
         app: this.app,
         tiersFor,
+        logger: this.logger,
       });
     });
 

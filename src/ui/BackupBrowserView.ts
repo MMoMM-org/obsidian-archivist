@@ -19,6 +19,7 @@
 import { ItemView, prepareFuzzySearch, setIcon, type WorkspaceLeaf, type App } from 'obsidian';
 import type { SnapshotIndexEntry, SnapshotTier } from '../model/SnapshotIndex';
 import type { TierLookup } from '../services/retention/evaluator';
+import type { Logger } from '../infra/Logger';
 import type { FileEntry } from '../model/Manifest';
 import { ChainError } from '../model/Errors';
 import { renderPreview, maybeShowPreviewAdvisory } from './PreviewPane';
@@ -88,8 +89,10 @@ export interface BackupBrowserDeps {
   schedule?: ScheduleFn;
   /** Inject app for tests (ItemView sets this.app from the leaf in production). */
   app?: App;
-  /** Injectable clock for date grouping tests. */
+  /** Injectable clock for date grouping and render-timing tests. */
   now?: () => Date;
+  /** Diagnostics sink for `browser_snapshots_rendered` (spec 004 F8); omitted → no timing line. */
+  logger?: Logger;
   /** Tier label lookup for the snapshot rows; omitted → no tier tags (#99). */
   tiersFor?: TierLookup;
 }
@@ -837,6 +840,7 @@ export class BackupBrowserView extends ItemView {
     this.snapshotsListEl.setAttribute('aria-busy', 'true');
     renderLoading(this.snapshotsListEl, S.BROWSER_LOADING_SNAPSHOTS, this.deps.schedule);
 
+    const startedAt = this._clockMs();
     let snapshots: SnapshotIndexEntry[];
     try {
       snapshots = await this.deps.manifestCache.listSnapshotsNewestFirst();
@@ -850,6 +854,20 @@ export class BackupBrowserView extends ItemView {
 
     this._renderSnapshotsList(snapshots);
     this.snapshotsListEl.setAttribute('aria-busy', 'false');
+    this._logSnapshotsRendered(snapshots.length, startedAt, 'initial');
+  }
+
+  private _clockMs(): number {
+    return (this.deps.now ? this.deps.now() : new Date()).getTime();
+  }
+
+  /** Debug timing from the index request to render end (spec 004 F8, ADR-8). */
+  private _logSnapshotsRendered(rows: number, startedAt: number, trigger: 'initial' | 'refresh'): void {
+    this.deps.logger?.debug('browser_snapshots_rendered', {
+      rows,
+      ms: this._clockMs() - startedAt,
+      trigger,
+    });
   }
 
   /** Rebuild the snapshot rows; selection follows this.selectedSnapshot. */
@@ -943,6 +961,7 @@ export class BackupBrowserView extends ItemView {
       // would otherwise keep the index from session start and list
       // snapshots another device already pruned (#163).
       this.deps.manifestCache.invalidateIndex();
+      const startedAt = this._clockMs();
       const snapshots = await this.deps.manifestCache.listSnapshotsNewestFirst();
       if (this._closed) return;
       this.tiers = this.deps.tiersFor?.(snapshots) ?? new Map();
@@ -971,6 +990,7 @@ export class BackupBrowserView extends ItemView {
       }
 
       this._renderSnapshotsList(snapshots);
+      this._logSnapshotsRendered(snapshots.length, startedAt, 'refresh');
     } catch (err) {
       // The void-ed click handler would otherwise drop this rejection.
       if (!this._closed) this._renderSnapshotsLoadError(err);

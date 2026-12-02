@@ -30,7 +30,12 @@ import { ArchivistSettingTab } from '../../src/ui/SettingsTab';
 import type { NoticeCenter, PersistentBanner } from '../../src/ui/NoticeCenter';
 import type { SettingsContext } from '../../src/ui/settings/context';
 import { PluginStore } from '../../src/infra/PluginStore';
-import { DEFAULT_SETTINGS, type PluginSettings } from '../../src/model/Settings';
+import {
+  CHAIN_LIMIT_DEFAULT,
+  CURRENT_SETTINGS_SCHEMA,
+  DEFAULT_SETTINGS,
+  type PluginSettings,
+} from '../../src/model/Settings';
 import { S } from '../../src/ui/strings';
 
 const GB = 1024 * 1024 * 1024;
@@ -43,6 +48,20 @@ type Json = Record<string, unknown>;
 
 function readFixture(): Json {
   return JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as Json;
+}
+
+/**
+ * The fixture's 0.11.x (schema 1.1) settings after the 1.1 → 1.2 migration
+ * (spec 004): every stored value kept, `schedule.chain_limit_incs` added at
+ * its default. The fixture itself stays at 1.1 — it is the upgrade input.
+ */
+function migrated(settings: unknown): Json {
+  const s = structuredClone(settings) as Json;
+  return {
+    ...s,
+    schema_version: CURRENT_SETTINGS_SCHEMA,
+    schedule: { ...(s.schedule as Json), chain_limit_incs: CHAIN_LIMIT_DEFAULT },
+  };
 }
 
 /** Value at a dotted path (`retention.daily_days`) inside a settings object. */
@@ -282,6 +301,8 @@ const CONTROLS: readonly ControlCase[] = [
   { key: 'schedule.full_day_of_week', shown: '3', write: '5', stored: 5 },
   { key: 'schedule.full_time_of_day', shown: '02:30', write: '04:10', stored: '04:10' },
   { key: 'schedule.inc_interval_minutes', shown: '30', write: '60', stored: 60 },
+  // Schema 1.2 (spec 004): absent from the 1.1 fixture, shown at the migrated default.
+  { key: 'schedule.chain_limit_incs', shown: CHAIN_LIMIT_DEFAULT, write: 120, stored: 120 },
   { key: 'schedule.startup_grace_minutes', shown: 20, write: 30, stored: 30 },
   { key: 'schedule.quiet_after_event_minutes', shown: 5, write: 10, stored: 10 },
   { key: 'schedule.active_window_enabled', shown: true, write: false, stored: false },
@@ -353,9 +374,12 @@ describe('0.11.x data.json fixture', () => {
     );
   });
 
-  it('loads through PluginStore.loadSettings unchanged, without the corrupt-settings fallback', async () => {
+  it('loads through PluginStore.loadSettings with every value kept, without the corrupt-settings fallback', async () => {
     const h = await bootFromFixture();
-    expect(h.loaded).toEqual(readFixture().settings);
+    // Upgrade loses nothing: fixture values + the schema 1.2 chain limit default.
+    expect(h.loaded).toEqual(migrated(readFixture().settings));
+    expect(h.loaded.schema_version).toBe('1.2');
+    expect(h.loaded.schedule.chain_limit_incs).toBe(200);
     expect(h.logger.warn).not.toHaveBeenCalled();
   });
 });
@@ -499,9 +523,10 @@ describe('ArchivistSettingTab from a 0.11.x data.json — values', () => {
 
       const after = h.disk.read();
       expect(at(after.settings, key)).toEqual(stored);
-      expect(after.settings).toEqual(withPath(before.settings, key, stored));
+      // The first save persists the 1.1 → 1.2 migration alongside the edit.
+      expect(after.settings).toEqual(withPath(migrated(before.settings), key, stored));
       expect(after.vault_id).toBe(before.vault_id);
-      expect(after.schema_version).toBe(before.schema_version);
+      expect(after.schema_version).toBe(CURRENT_SETTINGS_SCHEMA);
       expect(Object.keys(after).sort()).toEqual(Object.keys(before).sort());
       expect(await h.store.loadSettings()).toEqual(withPath(h.loaded, key, stored));
     },

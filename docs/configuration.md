@@ -27,6 +27,7 @@ settings tab groups fields into sections that match the H2 headings below.
 | `full_day_of_week` | `DayOfWeek` | `0` | Day of the week the next full backup runs (`0` = Sunday). |
 | `full_time_of_day` | `string` | `'03:00'` | Local time of day the next full backup is scheduled to run. |
 | `inc_interval_minutes` | `IncIntervalMinutes` | `15` | Incremental backup interval (minutes between scheduled incrementals). |
+| `chain_limit_incs` | `number` | `200` | Full backup after incremental backups — once the current chain holds this many incremental backups, the next backup runs as a full backup and starts a new chain. Whole number, 50–500. An invalid stored value falls back to `200` without resetting other settings. |
 | `active_window_enabled` | `boolean` | `false` | When enabled, backups only run inside the active window below. |
 | `active_window_start` | `string` | `'08:00'` | Start of the active window (local time). |
 | `active_window_end` | `string` | `'22:00'` | End of the active window (local time). |

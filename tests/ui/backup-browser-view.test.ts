@@ -21,6 +21,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { ManifestCache } from '../../src/services/ManifestCache';
 import { snapshotIndexPath } from '../../src/util/paths';
+import { createLogger } from '../../src/infra/Logger';
 
 // Stub ConfirmRestoreModal so the dir-restore tests can fire button clicks
 // without the real modal's onOpen() reaching for `activeDocument` (which is
@@ -162,7 +163,6 @@ function makeDeps(overrides?: Partial<BackupBrowserDeps>): BackupBrowserDeps {
 
   return {
     restoreService: defaultRestoreService,
-    manifestCache: defaultManifestCache,
     restoreOperations: defaultRestoreOperations,
     noticeCenter: defaultNoticeCenter,
     advisory: {
@@ -863,6 +863,129 @@ describe('BackupBrowserView snapshot refresh', () => {
 
     expect(dropbox.downloadJson).toHaveBeenCalledTimes(2);
     expect(view['selectedSnapshot']).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Section 9a: BackupBrowserView — snapshot list render timing (spec 004 F8)
+// ---------------------------------------------------------------------------
+
+describe('BackupBrowserView snapshot list timing (browser_snapshots_rendered)', () => {
+  /** Clock that only moves while the index request is awaited. */
+  function makeTimedList(snapshots: SnapshotIndexEntry[], listMs: number) {
+    let t = Date.parse('2026-04-24T12:00:00Z');
+    const now = (): Date => new Date(t);
+    const listSnapshotsNewestFirst = vi.fn(async () => {
+      t += listMs;
+      return snapshots;
+    });
+    return { now, listSnapshotsNewestFirst };
+  }
+
+  function makeSpyLogger() {
+    return { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+  }
+
+  function renderedCalls(logger: ReturnType<typeof makeSpyLogger>): unknown[][] {
+    return logger.debug.mock.calls.filter((c) => c[0] === 'browser_snapshots_rendered');
+  }
+
+  it('initial load emits one line with rows and ms covering the index request', async () => {
+    const snaps = [
+      makeSnapshot({ id: 'snap-2', created_at: '2026-04-24T09:00:00Z' }),
+      makeSnapshot({ id: 'snap-1', created_at: '2026-04-23T09:00:00Z' }),
+    ];
+    const { now, listSnapshotsNewestFirst } = makeTimedList(snaps, 250);
+    const logger = makeSpyLogger();
+    const view = new BackupBrowserView(
+      makeLeaf(),
+      makeDeps({ manifestCache: { listSnapshotsNewestFirst }, now, logger }),
+    );
+
+    await view.onOpen();
+
+    expect(renderedCalls(logger)).toEqual([
+      ['browser_snapshots_rendered', { rows: 2, ms: 250, trigger: 'initial' }],
+    ]);
+  });
+
+  it('refresh emits the same line with trigger refresh', async () => {
+    const snaps = [makeSnapshot({ id: 'snap-1', created_at: '2026-04-24T09:00:00Z' })];
+    const { now, listSnapshotsNewestFirst } = makeTimedList(snaps, 40);
+    const logger = makeSpyLogger();
+    const view = new BackupBrowserView(
+      makeLeaf(),
+      makeDeps({ manifestCache: { listSnapshotsNewestFirst }, now, logger }),
+    );
+    await view.onOpen();
+    logger.debug.mockClear();
+
+    await view._refreshSnapshots();
+
+    expect(renderedCalls(logger)).toEqual([
+      ['browser_snapshots_rendered', { rows: 1, ms: 40, trigger: 'refresh' }],
+    ]);
+  });
+
+  it('emits nothing when the index request fails', async () => {
+    const logger = makeSpyLogger();
+    const view = new BackupBrowserView(
+      makeLeaf(),
+      makeDeps({
+        manifestCache: { listSnapshotsNewestFirst: vi.fn().mockRejectedValue(new Error('offline')) },
+        logger,
+      }),
+    );
+
+    await view.onOpen();
+    await view._refreshSnapshots();
+
+    expect(renderedCalls(logger)).toEqual([]);
+  });
+
+  it('works unchanged without a logger in deps', async () => {
+    const snaps = [makeSnapshot({ id: 'snap-1', created_at: '2026-04-24T09:00:00Z' })];
+    const listFn = vi.fn().mockResolvedValue(snaps);
+    const view = new BackupBrowserView(
+      makeLeaf(),
+      makeDeps({ manifestCache: { listSnapshotsNewestFirst: listFn } }),
+    );
+
+    await view.onOpen();
+    await view._refreshSnapshots();
+
+    expect(listFn).toHaveBeenCalledTimes(2);
+    expect(collectText(view.contentEl)).toContain('inc');
+  });
+
+  it('writes nothing through a real logger with the diagnostic flag off (F8 AC3)', async () => {
+    const sink = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const logger = createLogger(() => false, { sink });
+    const snaps = [makeSnapshot({ id: 'snap-1', created_at: '2026-04-24T09:00:00Z' })];
+    const view = new BackupBrowserView(
+      makeLeaf(),
+      makeDeps({ manifestCache: { listSnapshotsNewestFirst: vi.fn().mockResolvedValue(snaps) }, logger }),
+    );
+
+    await view.onOpen();
+    await view._refreshSnapshots();
+
+    expect(sink.log).not.toHaveBeenCalled();
+    expect(sink.warn).not.toHaveBeenCalled();
+    expect(sink.error).not.toHaveBeenCalled();
+  });
+
+  it('writes the line through a real logger with the diagnostic flag on', async () => {
+    const sink = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const logger = createLogger(() => true, { sink });
+    const view = new BackupBrowserView(makeLeaf(), makeDeps({ logger }));
+
+    await view.onOpen();
+
+    expect(sink.log).toHaveBeenCalledWith(
+      '[archivist] browser_snapshots_rendered',
+      expect.objectContaining({ rows: 0, trigger: 'initial' }),
+    );
   });
 });
 

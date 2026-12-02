@@ -23,6 +23,8 @@ const ID_INC = '2026-04-20T03-15-inc';
 const ID_OTHER = '2026-04-21T03-00-inc';
 const SECRET = '/SECRET/vault/Notes/diary.md';
 const INDEX_GATE = '<index>';
+const MEASURED_DOWNLOAD_MS = 40;
+const MEASURED_PARSE_MS = 5;
 const ADAPTER_OPS: FakeAdapterOp[] = ['read', 'write', 'remove', 'list', 'stat', 'mkdir', 'rmdir', 'exists'];
 
 // ---------------------------------------------------------------------------
@@ -96,7 +98,7 @@ function makeGate(): Gate & { arrive(): void; wait: Promise<void> } {
  * Fake Dropbox: serves the index and a fresh copy of each manifest per call
  * (so two downloads never share an object). Unknown ids fail like a 409 does.
  */
-function makeDropbox(snaps: Snap[], opts: { indexError?: Error } = {}) {
+function makeDropbox(snaps: Snap[], opts: { indexError?: Error; measured?: boolean } = {}) {
   const manifests = new Map<string, unknown>(snaps.map((s) => [s.manifest.id, s.manifest]));
   const gates = new Map<string, ReturnType<typeof makeGate>>();
   const failures = new Map<string, Error>();
@@ -130,9 +132,19 @@ function makeDropbox(snaps: Snap[], opts: { indexError?: Error } = {}) {
     return structuredClone(m);
   });
 
+  // Like DropboxClient.downloadJsonMeasured: fixed transfer/parse times, bytes = encoded body length.
+  const downloadJsonMeasured = vi.fn(async (path: string) => {
+    const value = await downloadJson(path);
+    return { value, bytes: new TextEncoder().encode(JSON.stringify(value)).length, downloadMs: MEASURED_DOWNLOAD_MS, parseMs: MEASURED_PARSE_MS };
+  });
+
+  const reader: DropboxReader = { downloadJson: downloadJson as DropboxReader['downloadJson'] };
+  if (opts.measured) reader.downloadJsonMeasured = downloadJsonMeasured as DropboxReader['downloadJsonMeasured'];
+
   return {
-    reader: { downloadJson: downloadJson as DropboxReader['downloadJson'] } satisfies DropboxReader,
+    reader,
     downloadJson,
+    downloadJsonMeasured,
     manifests,
     /** Park the next download of `id` until released. */
     hold(id: string): Gate {
@@ -192,6 +204,8 @@ interface SetupOptions {
   budget?: number;
   adapter?: FakeDataAdapter;
   indexError?: Error;
+  /** Give the fake reader `downloadJsonMeasured` (the real DropboxClient has it). */
+  measured?: boolean;
   /** Default true: seed a meta.json stamp for IDENTITY unless the adapter already has one. */
   stamp?: boolean;
   now?: () => number;
@@ -199,7 +213,7 @@ interface SetupOptions {
 
 function setup(opts: SetupOptions) {
   const logger = makeLogger();
-  const dropbox = makeDropbox(opts.snaps, { indexError: opts.indexError });
+  const dropbox = makeDropbox(opts.snaps, { indexError: opts.indexError, measured: opts.measured });
   const adapter = opts.adapter ?? new FakeDataAdapter({ now: () => 1_000 });
   if (opts.persistence && opts.stamp !== false && adapter.peekFile(META_PATH) === undefined) {
     adapter.seedFile(META_PATH, stampOf(IDENTITY));
@@ -1386,6 +1400,38 @@ describe('ManifestCache diagnostic logs (#141)', () => {
       download_ms: expect.any(Number),
       parse_ms: expect.any(Number),
     }]);
+  });
+
+  it('adds the index size and reports transfer-only download time when the reader measures', async () => {
+    const h = setup({ snaps: [snap(ID_FULL), snap(ID_INC, { parent: ID_FULL })], measured: true });
+    const fixtureBytes = new TextEncoder().encode(JSON.stringify(indexOf([snap(ID_FULL).entry, snap(ID_INC, { parent: ID_FULL }).entry]))).length;
+
+    await h.cache.ensureIndexLoaded();
+
+    const lines = logged(h.logger, 'snapshot_index_loaded');
+    expect(lines).toEqual([{
+      snapshot_count: 2,
+      blob_hash_count: 4,
+      bytes: fixtureBytes,
+      download_ms: MEASURED_DOWNLOAD_MS,
+      parse_ms: expect.any(Number),
+    }]);
+    // parse_ms = JSON.parse inside the client + index validation here.
+    expect(lines[0].parse_ms).toBeGreaterThanOrEqual(MEASURED_PARSE_MS);
+    expect(h.dropbox.downloadJsonMeasured).toHaveBeenCalledTimes(1);
+    expect(h.dropbox.indexDownloads()).toBe(1);
+    expect((await h.cache.listSnapshotsNewestFirst()).map((e) => e.id)).toEqual([ID_INC, ID_FULL]);
+  });
+
+  it('keeps the line without bytes and still loads when the reader cannot measure', async () => {
+    const h = setup({ snaps: [snap(ID_FULL)] });
+
+    await h.cache.ensureIndexLoaded();
+
+    const [line] = logged(h.logger, 'snapshot_index_loaded');
+    expect(line).not.toHaveProperty('bytes');
+    expect(h.dropbox.downloadJsonMeasured).not.toHaveBeenCalled();
+    expect((await h.cache.listSnapshotsNewestFirst()).map((e) => e.id)).toEqual([ID_FULL]);
   });
 
   it('logs manifest_loaded with its source tier', async () => {

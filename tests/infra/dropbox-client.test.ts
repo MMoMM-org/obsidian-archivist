@@ -938,3 +938,85 @@ describe('DropboxClient', () => {
     expect(lastDelay).toBeLessThanOrEqual(3_000);
   });
 });
+
+// ---------------------------------------------------------------------------
+// downloadJsonMeasured (spec 004 T1.3, #141) — size and a transfer/parse split
+// for the snapshot_index_loaded diagnostic line.
+// ---------------------------------------------------------------------------
+
+describe('DropboxClient.downloadJsonMeasured', () => {
+  /** A client whose clock replays `ticks` in order (start, after transfer, after parse). */
+  function buildMeasuredClient(cfg: FakeSdkConfig, ticks: number[] = []): {
+    client: DropboxClient;
+    retry: ReturnType<typeof fastRetry>;
+  } {
+    const clock = [...ticks];
+    const retry = fastRetry();
+    const client = new DropboxClient(
+      makeFakeSdk(cfg) as never,
+      makeFakeTokenStore(SAMPLE_TOKENS) as unknown as TokenStore,
+      makeLogger(),
+      { retry, now: () => clock.shift() ?? 0 },
+    );
+    return { client, retry };
+  }
+
+  const BODY = '{"a":"ä"}'; // 9 chars, 10 UTF-8 bytes
+
+  it('returns the parsed value, the body size in bytes and the download/parse split', async () => {
+    const { client } = buildMeasuredClient(
+      { filesDownload: () => sdkResponse({ fileBinary: new TextEncoder().encode(BODY) }) },
+      [100, 140, 147],
+    );
+
+    const out = await client.downloadJsonMeasured<{ a: string }>('/Archivist/snapshot_index.json');
+
+    expect(out).toEqual({ value: { a: 'ä' }, bytes: 10, downloadMs: 40, parseMs: 7 });
+    expect(Object.getPrototypeOf(out.value)).toBe(Object.prototype);
+  });
+
+  it('classifies malformed JSON on a manifest endpoint as CorruptionError, like downloadJson', async () => {
+    const { client } = buildMeasuredClient({
+      filesDownload: () => sdkResponse({ fileBinary: new TextEncoder().encode('{"broken":') }),
+    });
+
+    await expect(
+      client.downloadJsonMeasured('/Archivist/Manifests/xyz.json', { isManifestEndpoint: true }),
+    ).rejects.toBeInstanceOf(CorruptionError);
+  });
+
+  it('classifies malformed JSON on a plain endpoint as NetworkError, like downloadJson', async () => {
+    const { client } = buildMeasuredClient({
+      filesDownload: () => sdkResponse({ fileBinary: new TextEncoder().encode('{"broken":') }),
+    });
+
+    await expect(client.downloadJsonMeasured('/Archivist/scratch.json')).rejects.toBeInstanceOf(NetworkError);
+  });
+
+  it('maps malformed JSON to the corruptionCode without retrying, like downloadJson', async () => {
+    let calls = 0;
+    const { client, retry } = buildMeasuredClient({
+      filesDownload: () => {
+        calls += 1;
+        return sdkResponse({ fileBinary: new TextEncoder().encode('{"broken":') });
+      },
+    });
+
+    const err = await client
+      .downloadJsonMeasured('/Archivist/snapshot_index.json', { corruptionCode: 'SNAPSHOT_INDEX_INVALID' })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(CorruptionError);
+    expect((err as CorruptionError).code).toBe('SNAPSHOT_INDEX_INVALID');
+    expect(calls).toBe(1);
+    expect(retry.delays.length).toBe(0);
+  });
+
+  it('leaves downloadJson returning the bare parsed value', async () => {
+    const { client } = buildMeasuredClient({
+      filesDownload: () => sdkResponse({ fileBinary: new TextEncoder().encode(BODY) }),
+    });
+
+    await expect(client.downloadJson('/Archivist/snapshot_index.json')).resolves.toEqual({ a: 'ä' });
+  });
+});

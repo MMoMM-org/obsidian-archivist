@@ -2,7 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { App, WorkspaceLeaf } from '../fixtures/obsidian-mock';
 // 'obsidian' is aliased to tests/fixtures/obsidian-mock.ts in vitest.config.ts
 // so src/main.ts receives the mock when imported here.
-import ArchivistPlugin from '../../src/main';
+import ArchivistPlugin, { BACKUP_BROWSER_VIEW_TYPE, LazyDropboxProxy } from '../../src/main';
+import { S } from '../../src/ui/strings';
+import type { DropboxClient } from '../../src/infra/DropboxClient';
 import { FILE_VERSIONS_VIEW_TYPE } from '../../src/ui/FileVersionsView';
 import { OAuthConnectFlow } from '../../src/ui/OAuthConnectFlow';
 
@@ -78,6 +80,87 @@ describe('ArchivistPlugin lifecycle', () => {
     expect(view?.deps.historyLoader).toBe(plugin._historyLoader);
   });
 
+  describe('BackupService wiring (spec 004)', () => {
+    /** The constructor deps are private; the wiring is only observable through them. */
+    type WiredDeps = {
+      listSnapshotEntries: (() => Promise<unknown[]>) | null;
+      onChainCorruptionDetected: ((info: unknown) => void) | null;
+    };
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('wires listSnapshotEntries lazily to the ManifestCache built after BackupService', async () => {
+      await plugin.onload();
+      const cache = plugin._manifestCache;
+      if (cache === null) throw new Error('onload did not wire the manifest cache');
+      const entries = [{ id: '2026-04-24T10-00-full' }];
+      const list = vi.spyOn(cache, 'listSnapshotsNewestFirst').mockResolvedValue(entries as never);
+
+      const deps = plugin._backupService as unknown as WiredDeps;
+
+      await expect(deps.listSnapshotEntries?.()).resolves.toBe(entries);
+      expect(list).toHaveBeenCalledOnce();
+    });
+
+    it('onChainCorruptionDetected still shows the CHAIN_RECOVERY banner', async () => {
+      await plugin.onload();
+      const deps = plugin._backupService as unknown as WiredDeps;
+
+      deps.onChainCorruptionDetected?.({
+        missingId: null, referrerId: 'x', walkedDepth: 0, reason: 'missing_manifest',
+      });
+
+      const codes = plugin._noticeCenter?.getPersistentBanners().map((b) => b.code);
+      expect(codes).toContain('CHAIN_RECOVERY');
+    });
+
+    it('onRunKindResolved reaches the run-kind tracker so a failed chain_repair FULL is recorded as full', async () => {
+      await plugin.onload();
+      const service = plugin._backupService;
+      const fsm = plugin._fsm;
+      if (service === null || fsm === null) throw new Error('onload did not wire the backup run');
+      const resolved = service as unknown as {
+        onRunKindResolved: ((kind: 'full' | 'inc', reason: string | null) => void) | null;
+      };
+      // An INC that BackupService turned into a chain_repair FULL, which then fails.
+      vi.spyOn(service, 'runIncremental').mockImplementation(async () => {
+        resolved.onRunKindResolved?.('full', 'chain_repair');
+        throw new Error('network down');
+      });
+      const logger = (plugin as unknown as { logger: { error: (...args: unknown[]) => void } }).logger;
+      const error = vi.spyOn(logger, 'error');
+      // The error toast is the handler's last notice; the mock has no Obsidian createFragment.
+      const toast = vi.spyOn(plugin._noticeCenter as NonNullable<typeof plugin._noticeCenter>, 'showError')
+        .mockImplementation(() => {});
+
+      expect(fsm.triggerBackupNow('inc')).toBe('started');
+      await vi.waitFor(() => expect(toast).toHaveBeenCalled());
+
+      expect(error).toHaveBeenCalledWith(
+        'backup_failed',
+        expect.objectContaining({ kind: 'full', reason: 'chain_repair' }),
+      );
+      const banner = plugin._noticeCenter?.getPersistentBanners().find((b) => b.code === 'BACKUP_ERROR');
+      expect(banner?.message).toBe(S.BACKUP_ERROR_BANNER('full', 'network down'));
+    });
+  });
+
+  it('registered BackupBrowserView receives plugin.logger', async () => {
+    const register = vi.spyOn(plugin, 'registerView');
+    await plugin.onload();
+
+    const creator = register.mock.calls.find(([type]) => type === BACKUP_BROWSER_VIEW_TYPE)?.[1] as
+      | ((leaf: WorkspaceLeaf) => unknown)
+      | undefined;
+    const view = creator?.(new WorkspaceLeaf()) as { deps: { logger?: unknown } } | undefined;
+
+    const logger = (plugin as unknown as { logger: unknown }).logger;
+    expect(view?.deps.logger).toBeDefined();
+    expect(view?.deps.logger).toBe(logger);
+  });
+
   describe('archivist-oauth callback and the manifest cache (ADR-9)', () => {
     const SECRET_ID = 'archivist-dropbox-tokens';
     const storedTokens = (email: string) => JSON.stringify({
@@ -126,5 +209,19 @@ describe('ArchivistPlugin lifecycle', () => {
     vi.spyOn(plugin, 'loadData').mockResolvedValue(null);
     const settings = await plugin.loadSettings();
     expect(settings).toEqual({});
+  });
+});
+
+// The proxy is cast `as unknown as DropboxClient`, so a missing forwarder
+// passes typecheck and every fake but throws "not a function" in production.
+describe('LazyDropboxProxy', () => {
+  it('forwards downloadJsonMeasured to the real client', async () => {
+    const measured = { value: { a: 1 }, bytes: 7, downloadMs: 3, parseMs: 1 };
+    const downloadJsonMeasured = vi.fn(async () => measured);
+    const proxy = new LazyDropboxProxy();
+    proxy.set({ downloadJsonMeasured } as unknown as DropboxClient);
+
+    await expect(proxy.downloadJsonMeasured('/x.json', { corruptionCode: 'C' })).resolves.toBe(measured);
+    expect(downloadJsonMeasured).toHaveBeenCalledWith('/x.json', { corruptionCode: 'C' });
   });
 });

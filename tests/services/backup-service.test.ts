@@ -28,6 +28,7 @@ import type { LocalIndex } from '../../src/model/Index';
 import { emptyLocalIndex } from '../../src/model/Index';
 import type { EventQueue, QueueEntry } from '../../src/model/QueueEntry';
 import { emptyEventQueue } from '../../src/model/QueueEntry';
+import type { SnapshotIndexEntry } from '../../src/model/SnapshotIndex';
 import { headPath, snapshotIndexPath } from '../../src/util/paths';
 
 // ---------------------------------------------------------------------------
@@ -146,11 +147,16 @@ function makeFakePluginStore(
   initialIndex?: Partial<LocalIndex>,
   settingsOverrides?: Partial<PluginSettings['advanced']>,
   initialQueue?: Partial<EventQueue>,
+  chainLimit?: number,
 ) {
   let index: LocalIndex = { ...emptyLocalIndex(), ...initialIndex };
   let queue: EventQueue = { ...emptyEventQueue(), ...initialQueue };
   const settings: PluginSettings = {
     ...DEFAULT_SETTINGS,
+    schedule: {
+      ...DEFAULT_SETTINGS.schedule,
+      ...(chainLimit !== undefined ? { chain_limit_incs: chainLimit } : {}),
+    },
     advanced: {
       ...DEFAULT_SETTINGS.advanced,
       vault_prefix: VAULT_PREFIX,
@@ -162,6 +168,8 @@ function makeFakePluginStore(
     getIndex: () => index,
     getQueue: () => queue,
     setQueue: (q: EventQueue) => { queue = { ...q }; },
+    /** BackupService re-reads settings per run, so this takes effect on the next run. */
+    setChainLimit: (limit: number) => { settings.schedule.chain_limit_incs = limit; },
     loadIndex: vi.fn(async () => index),
     saveIndex: vi.fn(async (i: LocalIndex) => { index = { ...i }; }),
     loadQueue: vi.fn(async () => queue),
@@ -245,17 +253,40 @@ function makeHarness(
     };
     /**
      * Optional logger to capture warn / info calls. Used by the chain-walk
-     * depth tests (Cluster G) to assert the new `reason` metadata.
+     * chain-check tests (Cluster G) to assert the damage `reason` and debug lines.
      */
     logger?: Logger;
     /** Injected wait for the snapshot-id collision guard (#164). Defaults to a no-op. */
     sleep?: (ms: number) => Promise<void>;
+    /**
+     * Session-cached snapshot index for the listing-based chain check (spec 004).
+     * When set, the fake Dropbox also gains `listFolder`; without it the chain
+     * check walks link by link with downloads, as the older tests expect.
+     */
+    listSnapshotEntries?: () => Promise<SnapshotIndexEntry[]>;
+    /** schedule.chain_limit_incs; defaults to DEFAULT_SETTINGS (200). */
+    chainLimit?: number;
+    onChainCorruptionDetected?: BackupServiceDeps['onChainCorruptionDetected'];
+    progress?: BackupServiceDeps['progress'];
+    onRunKindResolved?: BackupServiceDeps['onRunKindResolved'];
   } = {},
 ) {
   const dropbox = opts.dropbox ?? makeFakeDropbox();
   const vault = makeFakeVault(vaultFiles);
   const coordinator = makeFakeDeviceCoordinator({ conflictOnCall: opts.conflictOnCall });
-  const pluginStore = makeFakePluginStore(opts.initialIndex, opts.settingsOverrides, opts.initialQueue);
+  const pluginStore = makeFakePluginStore(
+    opts.initialIndex,
+    opts.settingsOverrides,
+    opts.initialQueue,
+    opts.chainLimit,
+  );
+  const listFolder = opts.listSnapshotEntries
+    ? vi.fn(async (dir: string) =>
+        Array.from(dropbox.store.keys())
+          .filter((k) => k.startsWith(`${dir}/`))
+          .map((path) => ({ path, tag: 'file' as const })),
+      )
+    : null;
   const snapshotIndexStore = opts.snapshotIndexStore ?? makeFakeSnapshotIndexStore(dropbox);
 
   // When the test provides an initialIndex (claiming a chain exists), seed
@@ -299,7 +330,7 @@ function makeHarness(
   }
 
   const deps: BackupServiceDeps = {
-    dropbox: dropbox as never,
+    dropbox: (listFolder ? { ...dropbox, listFolder } : dropbox) as never,
     vault: vault as never,
     hasher: fakeHasher,
     deviceCoordinator: coordinator as never,
@@ -314,6 +345,10 @@ function makeHarness(
     ...(opts.vaultIdentity ? { vaultIdentity: opts.vaultIdentity as never } : {}),
     ...(opts.logger ? { logger: opts.logger } : {}),
     ...(opts.rebuildSnapshotIndex ? { rebuildSnapshotIndex: opts.rebuildSnapshotIndex } : {}),
+    ...(opts.listSnapshotEntries ? { listSnapshotEntries: opts.listSnapshotEntries } : {}),
+    ...(opts.onChainCorruptionDetected ? { onChainCorruptionDetected: opts.onChainCorruptionDetected } : {}),
+    ...(opts.progress ? { progress: opts.progress } : {}),
+    ...(opts.onRunKindResolved ? { onRunKindResolved: opts.onRunKindResolved } : {}),
   };
 
   return {
@@ -323,9 +358,60 @@ function makeHarness(
     coordinator,
     pluginStore,
     snapshotIndexStore,
+    listFolder,
     changeDetector: opts.changeDetector,
     vaultIdentity: opts.vaultIdentity,
   };
+}
+
+/**
+ * Records one run's observable order (spec 004, ADR-4): the kind/reason
+ * callback, progress start / phases / end, and how many Dropbox uploads had
+ * happened when the kind was resolved. `reset()` before the run under test.
+ */
+interface RunRecorder {
+  events: string[];
+  uploadsAtResolve: number[];
+  progress: NonNullable<BackupServiceDeps['progress']>;
+  onRunKindResolved: NonNullable<BackupServiceDeps['onRunKindResolved']>;
+  reset(): void;
+}
+
+function makeRunRecorder(dropbox: FakeDropbox): RunRecorder {
+  const events: string[] = [];
+  const uploadsAtResolve: number[] = [];
+  const uploads = (): number =>
+    dropbox.uploadBlob.mock.calls.length +
+    dropbox.uploadLarge.mock.calls.length +
+    dropbox.uploadJson.mock.calls.length;
+  let uploadsAtReset = 0;
+  return {
+    events,
+    uploadsAtResolve,
+    progress: {
+      start: ({ kind }) => { events.push(`start:${kind}`); },
+      setPhase: (phase) => { events.push(`phase:${phase}`); },
+      advance: () => {},
+      end: () => { events.push('end'); },
+    },
+    onRunKindResolved: (kind, reason) => {
+      events.push(`resolved:${kind}:${String(reason)}`);
+      uploadsAtResolve.push(uploads() - uploadsAtReset);
+    },
+    reset: () => {
+      events.length = 0;
+      uploadsAtResolve.length = 0;
+      uploadsAtReset = uploads();
+    },
+  };
+}
+
+const FULL_RUN_PHASES = ['phase:reading', 'phase:uploading', 'phase:committing', 'end'];
+const INC_RUN_PHASES = ['start:inc', 'phase:reading', 'phase:uploading', 'phase:committing', 'end'];
+
+/** The exact event order of a FULL run resolved with `reason`. */
+function fullRunEvents(reason: string): string[] {
+  return [`resolved:full:${reason}`, 'start:full', ...FULL_RUN_PHASES];
 }
 
 function makeVaultFiles(n: number): Map<string, Uint8Array> {
@@ -2073,6 +2159,26 @@ describe('BackupService — vault-identity guard', () => {
     expect(vaultIdentity.claimRemote).toHaveBeenCalledWith('loc-id-fresh');
   });
 
+  it('a failed fresh-folder claim warns with the error code only, never the path-bearing message', async () => {
+    const vaultIdentity = makeFakeVaultIdentity({
+      kind: 'fresh-folder',
+      localId: 'loc-id-fresh',
+    });
+    const pathError = Object.assign(
+      new Error('ENOENT: /Users/someone/Vault/.obsidian/plugins/archivist/vault_id.json'),
+      { code: 'ENOENT' },
+    );
+    vaultIdentity.claimRemote.mockRejectedValueOnce(pathError);
+    const warn = vi.fn();
+    const logger: Logger = { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() };
+    const { service } = makeHarness(makeVaultFiles(2), { vaultIdentity, logger });
+
+    await service.runFull();
+
+    expect(warn).toHaveBeenCalledWith('vault_meta_claim_failed', { code: 'ENOENT' });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('/Users/someone');
+  });
+
   it('runFull on consistent ok state does NOT claim again (idempotent on populated meta)', async () => {
     const vaultIdentity = makeFakeVaultIdentity({ kind: 'ok' });
     const { service } = makeHarness(makeVaultFiles(2), { vaultIdentity });
@@ -2175,52 +2281,68 @@ describe('BackupService — vault-identity guard', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Cluster G — chain-walk depth ceiling + reason metadata
+// Cluster G — chain check and chain-limit FULL (spec 004, ADR-1/2/3)
 //
-// Seeds an artificial linear chain of inc manifests on a fake Dropbox and
-// drives runIncremental, which kicks off walkChainToFull on first inc of
-// the session. Verifies that depth-exceeded, missing-manifest, and cycle
-// states all produce the new `reason` field on the broken result and that
-// the warn-threshold log fires.
+// Seeds a linear chain of inc manifests rooted at one FULL on a fake Dropbox
+// and drives runIncremental, whose first run of the session checks the chain
+// via ChainCheck. A long intact chain is length, not damage: it never raises
+// the banner or a warn, it runs a `chain_limit` FULL once the in-memory chain
+// length reaches schedule.chain_limit_incs. Real damage (missing manifest,
+// cycle, null parent) still raises the banner and runs a `chain_repair` FULL.
 // ---------------------------------------------------------------------------
 
-describe('BackupService — chain-walk depth ceiling (Cluster G)', () => {
+describe('BackupService — chain check and chain-limit FULL (Cluster G)', () => {
+  const CHAIN_BASE_MS = Date.UTC(2026, 3, 24, 10, 0);
+  const FULL_ID = '2026-04-24T10-00-full';
+
+  /** Valid snapshot id `minute` minutes after the seeded FULL — valid for any chain length. */
+  function chainId(minute: number, type: 'full' | 'inc'): string {
+    const iso = new Date(CHAIN_BASE_MS + minute * 60_000).toISOString();
+    return `${iso.slice(0, 10)}T${iso.slice(11, 13)}-${iso.slice(14, 16)}-${type}`;
+  }
+
+  function manifestPath(id: string): string {
+    return `${VAULT_PREFIX}/snapshots/${id}.json`;
+  }
+
+  interface SeededChain {
+    topId: string;
+    /** Newest first: ids[0] is the top INC, the last id is the FULL. */
+    ids: string[];
+    /** Snapshot-index entries for the listing-based check. */
+    entries: SnapshotIndexEntry[];
+  }
+
   /**
-   * Seed a valid linear chain of N inc manifests on a fake Dropbox,
-   * rooted at a single FULL. Returns the id of the topmost (newest) inc.
-   * Every manifest passes the schema check used by walkChainToFull
-   * (`type` + `parent_id` only — that's all the walker reads).
+   * Seed a valid linear chain of N inc manifests on a fake Dropbox, rooted
+   * at a single FULL, one minute apart (ids stay regex-valid for any N).
    */
-  function seedChain(dropbox: FakeDropbox, n: number): string {
-    const fullId = '2026-04-24T10-00-full';
-    dropbox.store.set(`${VAULT_PREFIX}/snapshots/${fullId}.json`, {
-      schema_version: '1.0',
-      id: fullId,
-      type: 'full',
-      parent_id: null,
-      vault_prefix: VAULT_PREFIX,
-      files: {},
-    });
-    let parent = fullId;
-    let lastId = fullId;
-    for (let i = 0; i < n; i += 1) {
-      const id = `2026-04-${String(25 + Math.floor(i / 60)).padStart(2, '0')}T${String(Math.floor(i / 60)).padStart(2, '0')}-${String(i % 60).padStart(2, '0')}-inc`;
-      dropbox.store.set(`${VAULT_PREFIX}/snapshots/${id}.json`, {
+  function seedChain(dropbox: FakeDropbox, n: number): SeededChain {
+    const entries: SnapshotIndexEntry[] = [];
+    const put = (id: string, type: 'full' | 'inc', parentId: string | null): void => {
+      dropbox.store.set(manifestPath(id), {
         schema_version: '1.0',
         id,
-        type: 'inc',
-        parent_id: parent,
+        type,
+        parent_id: parentId,
         vault_prefix: VAULT_PREFIX,
         files: {},
       });
-      parent = id;
-      lastId = id;
+      entries.push({ id, type, parent_id: parentId, created_at: '', device_id: DEVICE_ID, blob_hashes: [] });
+    };
+    put(FULL_ID, 'full', null);
+    const oldestFirst = [FULL_ID];
+    for (let i = 1; i <= n; i += 1) {
+      const id = chainId(i, 'inc');
+      put(id, 'inc', oldestFirst[oldestFirst.length - 1]);
+      oldestFirst.push(id);
     }
-    return lastId;
+    const ids = oldestFirst.reverse();
+    return { topId: ids[0], ids, entries };
   }
 
   function makeCapturingLogger(): {
-    logger: Logger;
+    logger: Logger & { warn: ReturnType<typeof vi.fn>; debug: ReturnType<typeof vi.fn> };
     warns: Array<{ message: string; payload?: unknown }>;
   } {
     const warns: Array<{ message: string; payload?: unknown }> = [];
@@ -2235,81 +2357,416 @@ describe('BackupService — chain-walk depth ceiling (Cluster G)', () => {
     };
   }
 
-  it('depth-exceeded chain falls back to FULL with reason="depth_exceeded"', async () => {
-    const dropbox = makeFakeDropbox();
-    // 105 incs > MAX_DEPTH (100). The walker hits the ceiling and bails
-    // before reaching the FULL ancestor that anchors the chain.
-    const topId = seedChain(dropbox, 105);
-    const { logger, warns } = makeCapturingLogger();
+  /** One clock minute per read, well after any seeded chain, so every new snapshot gets its own id. */
+  function tickingClock(): () => string {
+    let minute = 0;
+    return () => new Date(Date.UTC(2026, 5, 1, 12, minute++)).toISOString();
+  }
 
-    const { service } = makeHarness(makeVaultFiles(2), {
+  let observed = 0;
+  function queueEntry(path: string): QueueEntry {
+    observed += 1;
+    return {
+      id: `q-${observed}`,
+      path,
+      type: 'modify',
+      prev_path: null,
+      observed_at: new Date(Date.UTC(2026, 6, 1, 0, 0, observed)).toISOString(),
+    };
+  }
+
+  function chainHarness(opts: {
+    incs: number;
+    chainLimit?: number;
+    listing?: boolean;
+    queue?: QueueEntry[];
+    vaultFiles?: Map<string, Uint8Array>;
+    mutate?: (dropbox: FakeDropbox, chain: SeededChain) => void;
+    recorder?: (dropbox: FakeDropbox) => RunRecorder;
+  }) {
+    const dropbox = makeFakeDropbox();
+    const recorder = opts.recorder?.(dropbox);
+    const chain = seedChain(dropbox, opts.incs);
+    opts.mutate?.(dropbox, chain);
+    const { logger, warns } = makeCapturingLogger();
+    const onChainCorruptionDetected = vi.fn();
+    const vaultFiles = opts.vaultFiles ?? makeVaultFiles(2);
+    const h = makeHarness(vaultFiles, {
       dropbox,
       logger,
-      now: () => '2026-04-25T12:00:00.000Z',
+      now: tickingClock(),
+      chainLimit: opts.chainLimit,
+      onChainCorruptionDetected,
+      ...(recorder ? { progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved } : {}),
+      ...(opts.listing ? { listSnapshotEntries: async () => chain.entries } : {}),
       initialIndex: {
-        last_full_snapshot_id: '2026-04-24T10-00-full',
+        last_full_snapshot_id: FULL_ID,
         last_full_commit_at: '2026-04-24T10:00:00.000Z',
-        last_inc_snapshot_id: topId,
-        last_inc_commit_at: '2026-04-25T10:00:00.000Z',
-        files: { 'notes/file-0.md': { hash: 'h-0', size: 6, mtime: 0 } },
+        last_inc_snapshot_id: opts.incs > 0 ? chain.topId : null,
+        last_inc_commit_at: opts.incs > 0 ? '2026-04-25T10:00:00.000Z' : null,
+        files: {},
       },
-      initialQueue: {
-        entries: [{
-          id: 'q-1',
-          path: 'notes/file-1.md',
-          type: 'create',
-          prev_path: null,
-          observed_at: '2026-04-25T11:00:00.000Z',
-        }],
-      },
+      initialQueue: { entries: opts.queue ?? [queueEntry('notes/file-0.md')] },
     });
+    return { ...h, chain, logger, warns, onChainCorruptionDetected, vaultFiles, recorder };
+  }
 
-    await service.runIncremental();
+  function chainLimitReachedCalls(logger: { debug: ReturnType<typeof vi.fn> }): unknown[] {
+    return logger.debug.mock.calls.filter((c) => c[0] === 'chain_limit_reached').map((c) => c[1]);
+  }
 
-    const fallback = warns.find((w) => w.message === 'dropbox_chain_broken_falling_back_to_full');
-    expect(fallback).toBeDefined();
-    expect(fallback!.payload).toMatchObject({ reason: 'depth_exceeded', walked_depth: 100 });
-    expect(logger.debug).toHaveBeenCalledWith('chain_walk_done', {
-      start_id: topId,
-      depth: 100,
-      broken: true,
-      reason: 'depth_exceeded',
+  it('treats an intact 670-INC chain as length, not damage: chain_limit FULL, no banner, no warn', async () => {
+    const h = chainHarness({ incs: 670, chainLimit: 200, listing: true });
+
+    const result = await h.service.runIncremental();
+
+    expect(h.onChainCorruptionDetected).not.toHaveBeenCalled();
+    expect(h.logger.warn).not.toHaveBeenCalled();
+    expect(result.kind).toBe('full');
+    expect(result.fullReason).toBe('chain_limit');
+    expect(result.committed?.manifest.type).toBe('full');
+    expect(h.logger.debug).toHaveBeenCalledWith('chain_check_done', {
+      start_id: h.chain.topId,
+      status: 'intact',
+      length: 670,
+      list_calls: 1,
+      manifest_downloads: 0,
+      ms: expect.any(Number),
+    });
+    expect(h.logger.debug).toHaveBeenCalledWith('chain_limit_reached', { chain_length: 670, limit: 200 });
+    expect(h.logger.debug).not.toHaveBeenCalledWith('chain_walk_done', expect.anything());
+  });
+
+  it('a 105-INC intact chain is no longer depth_exceeded damage: chain_limit FULL at limit 100', async () => {
+    // Rewrite of the old depth_exceeded test: the walk used to bail at depth
+    // 100 and raise the banner. Without listSnapshotEntries the check walks
+    // link by link (106 downloads incl. the FULL) and reports the full length.
+    const h = chainHarness({ incs: 105, chainLimit: 100 });
+
+    const result = await h.service.runIncremental();
+
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'chain_limit' });
+    expect(h.onChainCorruptionDetected).not.toHaveBeenCalled();
+    expect(h.warns.find((w) => w.message === 'dropbox_chain_broken_falling_back_to_full')).toBeUndefined();
+    expect(h.logger.debug).toHaveBeenCalledWith('chain_check_done', {
+      start_id: h.chain.topId,
+      status: 'intact',
+      length: 105,
+      list_calls: 0,
+      manifest_downloads: 106,
       ms: expect.any(Number),
     });
   });
 
-  it('logs the depth-warn event when the chain crosses the warn threshold', async () => {
-    const dropbox = makeFakeDropbox();
-    // 60 incs > WARN (50), still < MAX_DEPTH so the chain reaches FULL
-    // intact — only the warn fires, no fallback.
-    const topId = seedChain(dropbox, 60);
-    const { logger, warns } = makeCapturingLogger();
+  it('a 60-INC chain logs no depth warn and stays an INC run (old depth-warn test)', async () => {
+    // Rewrite of the old depth-warn test: `dropbox_chain_walk_depth_high` no
+    // longer exists — a 60-INC chain under the default limit is just length.
+    const h = chainHarness({ incs: 60, queue: [] });
 
+    const result = await h.service.runIncremental();
+
+    expect(h.logger.warn).not.toHaveBeenCalled();
+    expect(result).toEqual({ kind: 'inc', fullReason: null, filesWritten: 0 });
+    expect(h.logger.debug).toHaveBeenCalledWith('chain_check_done', {
+      start_id: h.chain.topId,
+      status: 'intact',
+      length: 60,
+      list_calls: 0,
+      manifest_downloads: 61,
+      ms: expect.any(Number),
+    });
+  });
+
+  it('counts committed INCs: 60 → INC, 61 → INC at limit 62, then 62 → chain_limit FULL', async () => {
+    const h = chainHarness({ incs: 60, chainLimit: 200, listing: true, vaultFiles: makeVaultFiles(3) });
+
+    const first = await h.service.runIncremental();
+    expect(first).toMatchObject({ kind: 'inc', fullReason: null, filesWritten: 1 });
+    expect(first.committed?.manifest.parent_id).toBe(h.chain.topId);
+
+    h.pluginStore.setChainLimit(62);
+    h.pluginStore.setQueue({ ...h.pluginStore.getQueue(), entries: [queueEntry('notes/file-1.md')] });
+    const second = await h.service.runIncremental();
+    expect(second).toMatchObject({ kind: 'inc', fullReason: null });
+
+    h.pluginStore.setQueue({ ...h.pluginStore.getQueue(), entries: [queueEntry('notes/file-2.md')] });
+    const third = await h.service.runIncremental();
+    expect(third).toMatchObject({ kind: 'full', fullReason: 'chain_limit' });
+    expect(chainLimitReachedCalls(h.logger)).toEqual([{ chain_length: 62, limit: 62 }]);
+  });
+
+  it('a limit lowered below the current length applies on the next run (F2 AC4)', async () => {
+    const h = chainHarness({ incs: 60, chainLimit: 200, queue: [] });
+
+    const first = await h.service.runIncremental();
+    expect(first.kind).toBe('inc');
+
+    h.pluginStore.setChainLimit(50);
+    h.pluginStore.setQueue({ ...h.pluginStore.getQueue(), entries: [queueEntry('notes/file-0.md')] });
+    const second = await h.service.runIncremental();
+
+    expect(second).toMatchObject({ kind: 'full', fullReason: 'chain_limit' });
+    expect(chainLimitReachedCalls(h.logger)).toEqual([{ chain_length: 60, limit: 50 }]);
+  });
+
+  it('after a chain-limit FULL commits, the next run is an INC on that FULL (F1 AC3)', async () => {
+    const h = chainHarness({ incs: 670, chainLimit: 200, listing: true });
+
+    const first = await h.service.runIncremental();
+    expect(first.fullReason).toBe('chain_limit');
+    const newFullId = first.committed?.manifest.id;
+
+    h.vaultFiles.set('notes/file-1.md', new TextEncoder().encode('file-1 edited'));
+    h.pluginStore.setQueue({ ...h.pluginStore.getQueue(), entries: [queueEntry('notes/file-1.md')] });
+    const second = await h.service.runIncremental();
+
+    expect(second).toMatchObject({ kind: 'inc', fullReason: null, filesWritten: 1 });
+    expect(second.committed?.manifest.parent_id).toBe(newFullId);
+    expect(chainLimitReachedCalls(h.logger)).toHaveLength(1);
+  });
+
+  it('a failed chain-limit FULL leaves the length unchanged, so the next run is a FULL again (F1 AC5)', async () => {
+    const h = chainHarness({ incs: 670, chainLimit: 200, listing: true });
+    h.dropbox.uploadJson.mockRejectedValueOnce(new Error('upload failed'));
+
+    await expect(h.service.runIncremental()).rejects.toThrow('upload failed');
+
+    h.pluginStore.setQueue({ ...h.pluginStore.getQueue(), entries: [queueEntry('notes/file-0.md')] });
+    const retry = await h.service.runIncremental();
+
+    expect(retry).toMatchObject({ kind: 'full', fullReason: 'chain_limit' });
+    expect(chainLimitReachedCalls(h.logger)).toEqual([
+      { chain_length: 670, limit: 200 },
+      { chain_length: 670, limit: 200 },
+    ]);
+  });
+
+  it('an empty queue at the limit (incl. manual "Back up now") runs no FULL and keeps the length (F1 AC4)', async () => {
+    const h = chainHarness({ incs: 670, chainLimit: 200, listing: true, queue: [] });
+
+    const idle = await h.service.runIncremental();
+
+    expect(idle).toEqual({ kind: 'inc', fullReason: null, filesWritten: 0 });
+    expect(h.dropbox.uploadJson).not.toHaveBeenCalled();
+    expect(chainLimitReachedCalls(h.logger)).toEqual([]);
+
+    // Length unchanged: the next run with work still sees 670.
+    h.pluginStore.setQueue({ ...h.pluginStore.getQueue(), entries: [queueEntry('notes/file-0.md')] });
+    const next = await h.service.runIncremental();
+    expect(next.fullReason).toBe('chain_limit');
+    expect(chainLimitReachedCalls(h.logger)).toEqual([{ chain_length: 670, limit: 200 }]);
+  });
+
+  it('an empty-after-reconcile run at the limit runs no FULL', async () => {
+    const dropbox = makeFakeDropbox();
+    const chain = seedChain(dropbox, 670);
+    const changeDetector = { getChangedPaths: vi.fn(async () => []) };
+    const { logger } = makeCapturingLogger();
     const { service } = makeHarness(makeVaultFiles(1), {
       dropbox,
       logger,
+      changeDetector,
+      chainLimit: 200,
+      listSnapshotEntries: async () => chain.entries,
+      now: tickingClock(),
       initialIndex: {
-        last_full_snapshot_id: '2026-04-24T10-00-full',
+        last_full_snapshot_id: FULL_ID,
         last_full_commit_at: '2026-04-24T10:00:00.000Z',
-        last_inc_snapshot_id: topId,
+        last_inc_snapshot_id: chain.topId,
         last_inc_commit_at: '2026-04-25T10:00:00.000Z',
         files: {},
       },
       initialQueue: { entries: [] },
     });
 
-    await service.runIncremental();
+    const result = await service.runIncremental();
 
-    expect(warns.find((w) => w.message === 'dropbox_chain_walk_depth_high')).toBeDefined();
-    // Chain reached FULL — no fallback warn fired.
-    expect(warns.find((w) => w.message === 'dropbox_chain_broken_falling_back_to_full')).toBeUndefined();
-    expect(logger.debug).toHaveBeenCalledWith('chain_walk_done', {
-      start_id: topId,
-      depth: 61,
-      broken: false,
-      reason: null,
+    expect(changeDetector.getChangedPaths).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ kind: 'inc', fullReason: null, filesWritten: 0 });
+    expect(dropbox.uploadJson).not.toHaveBeenCalled();
+  });
+
+  it('damage at depth 400 of a 670-INC chain wins over length: banner + chain_repair FULL', async () => {
+    const h = chainHarness({
+      incs: 670,
+      chainLimit: 200,
+      listing: true,
+      mutate: (dropbox, chain) => { dropbox.store.delete(manifestPath(chain.ids[400])); },
+    });
+
+    const result = await h.service.runIncremental();
+
+    expect(h.onChainCorruptionDetected).toHaveBeenCalledTimes(1);
+    expect(h.onChainCorruptionDetected).toHaveBeenCalledWith({
+      missingId: h.chain.ids[400],
+      referrerId: h.chain.ids[399],
+      walkedDepth: 400,
+      reason: 'missing_manifest',
+    });
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'chain_repair' });
+    expect(chainLimitReachedCalls(h.logger)).toEqual([]);
+    expect(h.logger.debug).toHaveBeenCalledWith('chain_check_done', expect.objectContaining({
+      status: 'damaged',
+      length: 400,
+    }));
+  });
+
+  it.each([
+    {
+      reason: 'missing_manifest',
+      // Punch a hole — delete the second-from-top manifest.
+      mutate: (dropbox: FakeDropbox, chain: SeededChain) => { dropbox.store.delete(manifestPath(chain.ids[1])); },
+      depth: { walkedDepth: 1 },
+    },
+    {
+      reason: 'cycle',
+      // Oldest INC points back at the top INC instead of the FULL.
+      mutate: (dropbox: FakeDropbox, chain: SeededChain) => {
+        const oldest = dropbox.store.get(manifestPath(chain.ids[4])) as { parent_id: string };
+        oldest.parent_id = chain.ids[0];
+      },
+      // Per-link mode (no listing) resumes the walk after each download and
+      // spots the loop one lap late, so the depth is not pinned here.
+      depth: {},
+    },
+    {
+      reason: 'invalid_schema',
+      // A non-FULL manifest without a parent.
+      mutate: (dropbox: FakeDropbox, chain: SeededChain) => {
+        const mid = dropbox.store.get(manifestPath(chain.ids[2])) as { parent_id: string | null };
+        mid.parent_id = null;
+      },
+      depth: { walkedDepth: 2 },
+    },
+  ])('damage ($reason) raises the banner with its reason and runs a chain_repair FULL', async ({ reason, mutate, depth }) => {
+    const h = chainHarness({ incs: 5, mutate });
+
+    const result = await h.service.runIncremental();
+
+    expect(h.onChainCorruptionDetected).toHaveBeenCalledTimes(1);
+    expect(h.onChainCorruptionDetected).toHaveBeenCalledWith(expect.objectContaining({ reason, ...depth }));
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'chain_repair' });
+    const fallback = h.warns.find((w) => w.message === 'dropbox_chain_broken_falling_back_to_full');
+    expect(fallback).toBeDefined();
+    expect(fallback!.payload).toMatchObject({
+      reason,
+      ...(depth.walkedDepth !== undefined ? { walked_depth: depth.walkedDepth } : {}),
+      local_last_full: FULL_ID,
+      local_last_inc: h.chain.topId,
+    });
+  });
+
+  it('a too_long check (loop guard) is no damage: no banner, no warn, chain_limit FULL', async () => {
+    // CHAIN_CHECK_MAX_DEPTH = 10 000 INCs; listing mode keeps this in memory.
+    const h = chainHarness({ incs: 10_000, chainLimit: 200, listing: true });
+
+    const result = await h.service.runIncremental();
+
+    expect(h.onChainCorruptionDetected).not.toHaveBeenCalled();
+    expect(h.logger.warn).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'chain_limit' });
+    expect(h.logger.debug).toHaveBeenCalledWith('chain_check_done', expect.objectContaining({
+      status: 'too_long',
+      length: 10_000,
+    }));
+    expect(chainLimitReachedCalls(h.logger)).toEqual([{ chain_length: 10_000, limit: 200 }]);
+  });
+
+  it.each([
+    { name: 'chain_limit', incs: 670, mutate: undefined },
+    {
+      name: 'chain_repair',
+      incs: 5,
+      mutate: (dropbox: FakeDropbox, chain: SeededChain) => { dropbox.store.delete(manifestPath(chain.ids[1])); },
+    },
+  ])('a $name promotion resolves the kind once, before any upload, and pairs progress start/end once', async ({ name, incs, mutate }) => {
+    const h = chainHarness({ incs, chainLimit: 200, listing: true, mutate, recorder: makeRunRecorder });
+    h.recorder?.reset();
+
+    await h.service.runIncremental();
+
+    expect(h.recorder?.events).toEqual(fullRunEvents(name));
+    expect(h.recorder?.uploadsAtResolve).toEqual([0]);
+    expect(h.logger.debug).toHaveBeenCalledWith('full_started', {
+      reason: name,
+      chain_length: name === 'chain_limit' ? 670 : null,
+    });
+  });
+
+  it('a failed chain-limit FULL still resolved its kind once and pairs progress start/end once', async () => {
+    const h = chainHarness({ incs: 670, chainLimit: 200, listing: true, recorder: makeRunRecorder });
+    const failure = new Error('upload failed');
+    h.dropbox.uploadJson.mockRejectedValueOnce(failure);
+    h.recorder?.reset();
+
+    await expect(h.service.runIncremental()).rejects.toBe(failure);
+
+    const events = h.recorder?.events ?? [];
+    expect(events.filter((e) => e.startsWith('resolved:'))).toEqual(['resolved:full:chain_limit']);
+    expect(events.filter((e) => e.startsWith('start:'))).toEqual(['start:full']);
+    expect(events.filter((e) => e === 'end')).toHaveLength(1);
+    expect(h.logger.debug).toHaveBeenCalledWith('full_failed', {
+      reason: 'chain_limit',
+      code: 'Error',
       ms: expect.any(Number),
     });
+  });
+
+  it('a failed chain_repair FULL leaves the check pending: the next run raises the banner and repairs again', async () => {
+    const h = chainHarness({
+      incs: 5,
+      listing: true,
+      mutate: (dropbox, chain) => { dropbox.store.delete(manifestPath(chain.ids[1])); },
+    });
+    const failure = new Error('upload failed');
+    h.dropbox.uploadJson.mockRejectedValueOnce(failure);
+
+    await expect(h.service.runIncremental()).rejects.toBe(failure);
+    expect(h.onChainCorruptionDetected).toHaveBeenCalledTimes(1);
+
+    const result = await h.service.runIncremental();
+
+    expect(h.onChainCorruptionDetected).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'chain_repair' });
+    expect(result.committed?.manifest.type).toBe('full');
+  });
+
+  it('a successful chain_repair FULL ends the check: the next run is a plain INC without a new check', async () => {
+    const h = chainHarness({
+      incs: 5,
+      listing: true,
+      mutate: (dropbox, chain) => { dropbox.store.delete(manifestPath(chain.ids[1])); },
+    });
+
+    await h.service.runIncremental();
+    await h.pluginStore.saveQueue({ entries: [queueEntry('notes/file-1.md')] });
+    const result = await h.service.runIncremental();
+
+    expect(h.onChainCorruptionDetected).toHaveBeenCalledTimes(1);
+    expect(h.listFolder).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ kind: 'inc', fullReason: null });
+  });
+
+  it('a chain-check listing failure resolves no kind and leaves the check pending for the next run', async () => {
+    const h = chainHarness({ incs: 5, listing: true, recorder: makeRunRecorder });
+    const failure = new Error('network down');
+    h.listFolder?.mockRejectedValueOnce(failure);
+    h.recorder?.reset();
+
+    await expect(h.service.runIncremental()).rejects.toBe(failure);
+
+    expect(h.recorder?.events).toEqual([]);
+    expect(h.logger.debug).not.toHaveBeenCalledWith('chain_check_done', expect.anything());
+
+    const result = await h.service.runIncremental();
+
+    expect(h.listFolder).toHaveBeenCalledTimes(2);
+    expect(h.logger.debug).toHaveBeenCalledWith('chain_check_done', expect.objectContaining({
+      status: 'intact',
+      length: 5,
+    }));
+    expect(result).toMatchObject({ kind: 'inc', fullReason: null });
+    expect(h.recorder?.events.filter((e) => e.startsWith('resolved:'))).toEqual(['resolved:inc:null']);
   });
 
   it('runIncremental builds vaultPathSet once instead of n×m linear scans (M8)', async () => {
@@ -2358,42 +2815,6 @@ describe('BackupService — chain-walk depth ceiling (Cluster G)', () => {
     // within the constant-overhead band for a 3-entry queue and proves
     // we did NOT regress to the scaling pattern.
     expect(delta).toBeLessThanOrEqual(5);
-  });
-
-  it('missing-manifest mid-chain still produces reason="missing_manifest"', async () => {
-    const dropbox = makeFakeDropbox();
-    const topId = seedChain(dropbox, 5);
-    // Punch a hole — delete the second-from-top manifest.
-    dropbox.store.delete(`${VAULT_PREFIX}/snapshots/2026-04-25T00-03-inc.json`);
-    const { logger, warns } = makeCapturingLogger();
-
-    const { service } = makeHarness(makeVaultFiles(1), {
-      dropbox,
-      logger,
-      now: () => '2026-04-25T12:00:00.000Z',
-      initialIndex: {
-        last_full_snapshot_id: '2026-04-24T10-00-full',
-        last_full_commit_at: '2026-04-24T10:00:00.000Z',
-        last_inc_snapshot_id: topId,
-        last_inc_commit_at: '2026-04-25T10:00:00.000Z',
-        files: {},
-      },
-      initialQueue: {
-        entries: [{
-          id: 'q-1',
-          path: 'notes/file-0.md',
-          type: 'create',
-          prev_path: null,
-          observed_at: '2026-04-25T11:00:00.000Z',
-        }],
-      },
-    });
-
-    await service.runIncremental();
-
-    const fallback = warns.find((w) => w.message === 'dropbox_chain_broken_falling_back_to_full');
-    expect(fallback).toBeDefined();
-    expect(fallback!.payload).toMatchObject({ reason: 'missing_manifest' });
   });
 });
 
@@ -2454,7 +2875,7 @@ describe('BackupService — committed result', () => {
 
     const result = await service.runIncremental();
 
-    expect(result).toEqual({ filesWritten: 0 });
+    expect(result).toEqual({ filesWritten: 0, kind: 'inc', fullReason: null });
   });
 
   it('sets indexRebuilt only when the append self-healed the index', async () => {
@@ -2468,6 +2889,187 @@ describe('BackupService — committed result', () => {
 
     expect(result.committed?.indexRebuilt).toBe(true);
     expect(result.committed?.entry.id).toBe(indexState.snapshots[0].id);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tests: effective run kind, FULL reasons and FULL lifecycle lines (spec 004 T2.2)
+// ---------------------------------------------------------------------------
+
+describe('BackupService — effective run kind and FULL lifecycle (spec 004)', () => {
+  function makeDebugLogger(): Logger & { debug: ReturnType<typeof vi.fn>; info: ReturnType<typeof vi.fn> } {
+    return { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+  }
+
+  /** Payloads of one debug event, in call order. */
+  function debugPayloads(logger: { debug: ReturnType<typeof vi.fn> }, event: string): unknown[] {
+    return logger.debug.mock.calls.filter((c) => c[0] === event).map((c) => c[1]);
+  }
+
+  const FULL_LIFECYCLE_EVENTS = ['full_started', 'full_phase', 'full_committed', 'full_failed'];
+
+  function lifecyclePayloads(logger: { debug: ReturnType<typeof vi.fn> }): unknown[] {
+    return logger.debug.mock.calls.filter((c) => FULL_LIFECYCLE_EVENTS.includes(c[0] as string)).map((c) => c[1]);
+  }
+
+  function modifyQueue(path: string): Partial<EventQueue> {
+    return {
+      entries: [makeEntry({ type: 'modify', path, observed_at: '2026-04-25T10:59:00.000Z' })],
+      committed_through: '1970-01-01T00:00:00.000Z',
+    };
+  }
+
+  it('runFull() without a reason is a scheduled FULL; the kind resolves once, before any upload', async () => {
+    const dropbox = makeFakeDropbox();
+    const recorder = makeRunRecorder(dropbox);
+    const { service } = makeHarness(makeVaultFiles(3), { dropbox, progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved });
+
+    const result = await service.runFull();
+
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'scheduled', filesWritten: 3 });
+    expect(recorder.events).toEqual(fullRunEvents('scheduled'));
+    expect(recorder.uploadsAtResolve).toEqual([0]);
+  });
+
+  it('runFull({reason: "manual"}) reports and resolves the manual reason', async () => {
+    const dropbox = makeFakeDropbox();
+    const recorder = makeRunRecorder(dropbox);
+    const { service } = makeHarness(makeVaultFiles(2), { dropbox, progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved });
+
+    const result = await service.runFull({ reason: 'manual' });
+
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'manual' });
+    expect(recorder.events).toEqual(fullRunEvents('manual'));
+  });
+
+  it('an INC run returns {kind: "inc", fullReason: null} and resolves the kind once before progress starts', async () => {
+    const vaultFiles = new Map([['notes/a.md', new TextEncoder().encode('a')]]);
+    const dropbox = makeFakeDropbox();
+    const recorder = makeRunRecorder(dropbox);
+    let tick = 0;
+    const timestamps = ['2026-04-24T10:00:00.000Z', '2026-04-24T10:01:00.000Z', '2026-04-24T11:00:00.000Z'];
+    const { service, pluginStore } = makeHarness(vaultFiles, {
+      dropbox,
+      progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved,
+      now: () => timestamps[Math.min(tick++, timestamps.length - 1)],
+    });
+    await runFullAndPrime(service, pluginStore);
+    vaultFiles.set('notes/a.md', new TextEncoder().encode('a2'));
+    pluginStore.setQueue({ ...emptyEventQueue(), ...modifyQueue('notes/a.md') });
+    recorder.reset();
+
+    const result = await service.runIncremental();
+
+    expect(result).toMatchObject({ kind: 'inc', fullReason: null, filesWritten: 1 });
+    expect(recorder.events).toEqual(['resolved:inc:null', ...INC_RUN_PHASES]);
+    expect(recorder.uploadsAtResolve).toEqual([0]);
+  });
+
+  it('bootstrap without a local index runs a catchup FULL with no INC progress', async () => {
+    const dropbox = makeFakeDropbox();
+    const recorder = makeRunRecorder(dropbox);
+    const { service, pluginStore } = makeHarness(makeVaultFiles(2), { dropbox, progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved });
+    pluginStore.loadIndex.mockResolvedValue(null);
+
+    const result = await service.runIncremental();
+
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'catchup' });
+    expect(recorder.events).toEqual(fullRunEvents('catchup'));
+    expect(recorder.uploadsAtResolve).toEqual([0]);
+  });
+
+  it.each([
+    { queue: 'a pending change', initialQueue: modifyQueue('notes/file-0.md') },
+    { queue: 'an empty queue', initialQueue: {} },
+  ])('bootstrap with an index but no last INC / FULL id and $queue runs a catchup FULL, never starting INC progress', async ({ initialQueue }) => {
+    const dropbox = makeFakeDropbox();
+    const recorder = makeRunRecorder(dropbox);
+    const { service } = makeHarness(makeVaultFiles(2), {
+      dropbox,
+      progress: recorder.progress, onRunKindResolved: recorder.onRunKindResolved,
+      initialIndex: { last_full_snapshot_id: null, last_inc_snapshot_id: null },
+      initialQueue,
+    });
+
+    const result = await service.runIncremental();
+
+    expect(result).toMatchObject({ kind: 'full', fullReason: 'catchup', filesWritten: 2 });
+    expect(recorder.events).toEqual(fullRunEvents('catchup'));
+  });
+
+  it('logs full_started, full_phase per phase and full_committed with counts, no paths', async () => {
+    const logger = makeDebugLogger();
+    const { service } = makeHarness(makeVaultFiles(3), { logger });
+
+    const result = await service.runFull({ reason: 'manual' });
+
+    expect(debugPayloads(logger, 'full_started')).toEqual([{ reason: 'manual', chain_length: null }]);
+    expect(debugPayloads(logger, 'full_phase')).toEqual([
+      { phase: 'reading', total: 3, ms: expect.any(Number) },
+      { phase: 'uploading', total: 3, ms: expect.any(Number) },
+      { phase: 'committing', total: 1, ms: expect.any(Number) },
+    ]);
+    expect(debugPayloads(logger, 'full_committed')).toEqual([{
+      snapshot_id: result.committed?.manifest.id,
+      file_count: 3,
+      blob_count: 3,
+      ms: expect.any(Number),
+    }]);
+    expect(debugPayloads(logger, 'full_failed')).toEqual([]);
+    expect(JSON.stringify(lifecyclePayloads(logger))).not.toContain('notes/');
+  });
+
+  it('full_committed counts unique blobs, not files', async () => {
+    const logger = makeDebugLogger();
+    const same = new TextEncoder().encode('same');
+    const { service } = makeHarness(new Map([['notes/a.md', same], ['notes/b.md', same]]), { logger });
+
+    await service.runFull();
+
+    expect(debugPayloads(logger, 'full_committed')).toEqual([
+      expect.objectContaining({ file_count: 2, blob_count: 1 }),
+    ]);
+  });
+
+  it('a thrown FULL logs full_failed {reason, code, ms} and rethrows the same error', async () => {
+    const logger = makeDebugLogger();
+    const { service } = makeHarness(makeVaultFiles(2), { logger, conflictOnCall: 1 });
+
+    const thrown: unknown = await service.runFull({ reason: 'manual' }).catch((err: unknown) => err);
+
+    expect(thrown).toBeInstanceOf(ConflictError);
+    expect(debugPayloads(logger, 'full_failed')).toEqual([
+      { reason: 'manual', code: 'DEVICE_CONFLICT', ms: expect.any(Number) },
+    ]);
+    expect(debugPayloads(logger, 'full_committed')).toEqual([]);
+  });
+
+  it('full_failed carries no path even when the error message holds one', async () => {
+    const logger = makeDebugLogger();
+    const { service, vault } = makeHarness(makeVaultFiles(2), { logger });
+    vault.readBytes.mockRejectedValueOnce(new Error('cannot read notes/file-0.md'));
+
+    await expect(service.runFull()).rejects.toThrow('cannot read notes/file-0.md');
+
+    expect(debugPayloads(logger, 'full_failed')).toEqual([
+      { reason: 'scheduled', code: 'Error', ms: expect.any(Number) },
+    ]);
+    expect(JSON.stringify(lifecyclePayloads(logger))).not.toContain('notes/');
+  });
+
+  it('keeps the existing FULL info lines unchanged', async () => {
+    const logger = makeDebugLogger();
+    const { service } = makeHarness(makeVaultFiles(150), { logger });
+
+    await service.runFull();
+
+    const infos = logger.info.mock.calls.map((c) => c[0] as string);
+    const time = '\\d{2}:\\d{2}:\\d{2}';
+    expect(infos).toHaveLength(4);
+    expect(infos[0]).toMatch(new RegExp(`^Starting full backup at ${time}$`));
+    expect(infos[1]).toMatch(new RegExp(`^full backup progress: 100/150 blobs at ${time}$`));
+    expect(infos[2]).toMatch(new RegExp(`^full backup done at ${time}$`));
+    expect(infos[3]).toBe('150 files written');
   });
 });
 

@@ -36,6 +36,7 @@
 //   - All timers are cleared on onunload (ROB-005 / plan §T7.1).
 
 import type { ScheduleSettings } from '../model/Settings';
+import type { FsmFullReason } from '../model/FullReason';
 import type { Logger } from '../infra/Logger';
 import { nextFullAt } from '../util/time';
 
@@ -79,7 +80,24 @@ export type ClearTimeoutFn = (handle: TimerHandle) => void;
 
 export type PendingBackup =
   | { type: 'inc' }
-  | { type: 'full'; reason: 'scheduled' | 'catchup' };
+  | { type: 'full'; reason: FsmFullReason };
+
+/** Why a scheduled FULL is or is not overdue — the `full_not_due` reason codes. */
+export type OverdueReason =
+  | 'no_last_full'
+  | 'not_yet_due'
+  | 'skipped_cycle'
+  | 'served_by_preflight_start'
+  | 'overdue';
+
+interface OverdueStatus {
+  overdue: boolean;
+  reason: OverdueReason;
+}
+
+type FullDecision =
+  | { decision: 'full_due'; reason: 'scheduled' | 'catchup' }
+  | { decision: 'full_not_due'; reason: OverdueReason };
 
 export interface PreflightActions {
   onStartNow: () => void;
@@ -161,6 +179,12 @@ export class SchedulerFSM {
   private catchupPending = false;
   /** Pending backup type, visible to subscribers once state === BACKUP_RUNNING. */
   private pendingBackup: PendingBackup | null = null;
+  /**
+   * `${decision}:${reason}:${last_full_at}` of the last logged full_decision.
+   * last_full_at in the key means a FULL booked outside the FSM (chain limit /
+   * chain repair in main.ts) changes the key, so no reset hook is needed.
+   */
+  private lastFullDecision: string | null = null;
 
   private readonly now: () => number;
   private readonly setTimeoutFn: SetTimeoutFn;
@@ -277,7 +301,7 @@ export class SchedulerFSM {
     // Clear any pending grace/quiet so the manual trigger takes effect cleanly.
     this.clearTimers();
     this.pendingBackup =
-      kind === 'full' ? { type: 'full', reason: 'scheduled' } : { type: 'inc' };
+      kind === 'full' ? { type: 'full', reason: 'manual' } : { type: 'inc' };
     this.transition('BACKUP_RUNNING');
     return 'started';
   }
@@ -386,6 +410,8 @@ export class SchedulerFSM {
       this.firePreflight(scheduled);
     }
 
+    this.logFullDecision(now, scheduled);
+
     // 2. Scheduled full due?
     if (now >= scheduled) {
       this.pendingBackup = { type: 'full', reason: 'scheduled' };
@@ -443,6 +469,7 @@ export class SchedulerFSM {
     if (lastFull === null) {
       this.catchupPending = true;
       this.deps.logger.info('catchup_flagged_fresh_install');
+      this.logFullDecision(this.now(), this.computeNextScheduledFullAt());
       return;
     }
 
@@ -461,6 +488,7 @@ export class SchedulerFSM {
         next_from_last: this.nextFullAfter(new Date(lastFull + 1)).getTime(),
       });
     }
+    this.logFullDecision(this.now(), this.computeNextScheduledFullAt());
   }
 
   /**
@@ -470,18 +498,24 @@ export class SchedulerFSM {
    * treats that as its own dedicated branch.
    */
   private isScheduledFullOverdue(): boolean {
+    return this.overdueStatus().overdue;
+  }
+
+  /** isScheduledFullOverdue() with the reason code for full_decision (F6). */
+  private overdueStatus(): OverdueStatus {
+    const notOverdue = (reason: OverdueReason): OverdueStatus => ({ overdue: false, reason });
     const lastFull = this.deps.getLastFullCommitAt();
-    if (lastFull === null) return false;
+    if (lastFull === null) return notOverdue('no_last_full');
     // +1 ms: the slot must lie strictly after the last FULL. nextFullAt
     // returns its anchor as-is when the anchor sits exactly on a slot, and a
     // scheduled FULL's id (minute precision) does sit exactly on its slot —
     // without the offset the gap below is 0, the FULL "serves" itself, and
     // no later slot is ever treated as overdue.
     const nextFromLast = this.nextFullAfter(new Date(lastFull + 1)).getTime();
-    if (nextFromLast > this.now()) return false;
+    if (nextFromLast > this.now()) return notOverdue('not_yet_due');
     // Honour explicit user choice — "Skip this cycle" must not be undone by
     // the runtime sweep.
-    if (this.skippedCycle === nextFromLast) return false;
+    if (this.skippedCycle === nextFromLast) return notOverdue('skipped_cycle');
     // Treat a FULL that committed within the preflight lead window before a
     // scheduled slot as having served that slot. Covers the "Start now"
     // path: the user clicks the preflight button, the FULL runs a few
@@ -489,8 +523,33 @@ export class SchedulerFSM {
     // would otherwise resurrect that slot as a duplicate catch-up. A FULL
     // that lands MORE than the preflight lead before the slot (e.g. 2 days
     // before) is not close enough to count and stays catch-up eligible.
-    if (nextFromLast - lastFull <= PREFLIGHT_LEAD_MS) return false;
-    return true;
+    if (nextFromLast - lastFull <= PREFLIGHT_LEAD_MS) return notOverdue('served_by_preflight_start');
+    return { overdue: true, reason: 'overdue' };
+  }
+
+  /**
+   * Emit `debug full_decision` when the (decision, reason, last_full_at)
+   * triple differs from the last logged one (F6). Mirrors tick()'s priority:
+   * scheduled slot first, then catch-up, otherwise the overdue reason code.
+   * Silent on unchanged ticks so a 60 s tick writes nothing.
+   */
+  private logFullDecision(now: number, scheduled: number): void {
+    const lastFull = this.deps.getLastFullCommitAt();
+    const decided: FullDecision =
+      now >= scheduled
+        ? { decision: 'full_due', reason: 'scheduled' }
+        : this.catchupPending
+          ? { decision: 'full_due', reason: 'catchup' }
+          : { decision: 'full_not_due', reason: this.overdueStatus().reason };
+    const key = `${decided.decision}:${decided.reason}:${lastFull ?? 'null'}`;
+    if (key === this.lastFullDecision) return;
+    this.lastFullDecision = key;
+    this.deps.logger.debug('full_decision', {
+      decision: decided.decision,
+      reason: decided.reason,
+      last_full_at: lastFull,
+      next_scheduled_at: scheduled,
+    });
   }
 
   // ---------------------------------------------------------------------------

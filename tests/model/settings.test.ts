@@ -1,8 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
+  CHAIN_LIMIT_DEFAULT,
+  CHAIN_LIMIT_MAX,
+  CHAIN_LIMIT_MIN,
+  CURRENT_SETTINGS_SCHEMA,
   DEFAULT_SETTINGS,
   isPluginSettings,
+  isScheduleSettings,
   isUiSettings,
+  normalizeChainLimit,
   parseSettings,
   type SettingsMigration,
 } from '../../src/model/Settings';
@@ -57,7 +63,8 @@ describe('Settings — 1.0 → 1.1 migration (always_keep_n)', () => {
     const { settings, migrated } = parseSettings(v10);
 
     expect(migrated).toBe(true);
-    expect(settings.schema_version).toBe('1.1');
+    // 1.0 continues through 1.1 → 1.2 in the same parse.
+    expect(settings.schema_version).toBe(CURRENT_SETTINGS_SCHEMA);
     // Conservative default — existing installs keep MORE, never fewer.
     expect(settings.retention.always_keep_n).toBe(3);
   });
@@ -219,5 +226,136 @@ describe('Settings — migration engine (simulated schema bumps)', () => {
       expect((err as ConfigError).code).toBe('SETTINGS_MIGRATION_FAILED');
       expect((err as ConfigError).message).toContain('no migration registered from 1.0');
     }
+  });
+});
+
+describe('Settings — chain limit (schema 1.2)', () => {
+  function v12Blob(): Record<string, unknown> {
+    return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as Record<string, unknown>;
+  }
+
+  /** A 1.2 blob where several fields across blocks differ from the defaults. */
+  function customised(): Record<string, unknown> {
+    const blob = v12Blob();
+    const schedule = blob.schedule as Record<string, unknown>;
+    schedule.full_cadence = 'monthly';
+    schedule.inc_interval_minutes = 60;
+    schedule.chain_limit_incs = 321;
+    (blob.retention as Record<string, unknown>).daily_days = 99;
+    (blob.advanced as Record<string, unknown>).vault_prefix = 'custom';
+    (blob.ui as Record<string, unknown>).preview_plugin_advisory_dismissed = true;
+    return blob;
+  }
+
+  it('exports the limit bounds and default', () => {
+    expect(CHAIN_LIMIT_MIN).toBe(50);
+    expect(CHAIN_LIMIT_MAX).toBe(500);
+    expect(CHAIN_LIMIT_DEFAULT).toBe(200);
+  });
+
+  it('defaults include schedule.chain_limit_incs = 200 at schema 1.2', () => {
+    expect(DEFAULT_SETTINGS.schedule.chain_limit_incs).toBe(200);
+    expect(CURRENT_SETTINGS_SCHEMA).toBe('1.2');
+    expect(DEFAULT_SETTINGS.schema_version).toBe('1.2');
+  });
+
+  it('migrates a 1.1 blob to 1.2 with chain_limit_incs 200, keeping all other schedule fields', () => {
+    const v11 = customised();
+    v11.schema_version = '1.1';
+    delete (v11.schedule as Record<string, unknown>).chain_limit_incs;
+    const scheduleBefore = { ...(v11.schedule as Record<string, unknown>) };
+
+    const { settings, migrated, steps } = parseSettings(v11);
+
+    expect(migrated).toBe(true);
+    expect(steps).toBe(1);
+    expect(settings.schema_version).toBe('1.2');
+    expect(settings.schedule).toEqual({ ...scheduleBefore, chain_limit_incs: 200 });
+    expect(settings.retention.daily_days).toBe(99);
+    expect(settings.advanced.vault_prefix).toBe('custom');
+  });
+
+  it('migrates a 1.0 blob through 1.1 to 1.2', () => {
+    const v10 = v12Blob();
+    v10.schema_version = '1.0';
+    delete (v10.retention as Record<string, unknown>).always_keep_n;
+    delete (v10.schedule as Record<string, unknown>).chain_limit_incs;
+
+    const { settings, steps } = parseSettings(v10);
+
+    expect(steps).toBe(2);
+    expect(settings.schema_version).toBe('1.2');
+    expect(settings.retention.always_keep_n).toBe(3);
+    expect(settings.schedule.chain_limit_incs).toBe(200);
+  });
+
+  it.each([50, 500, 200])('guard accepts chain_limit_incs %s', (n) => {
+    const blob = v12Blob();
+    (blob.schedule as Record<string, unknown>).chain_limit_incs = n;
+    expect(isScheduleSettings(blob.schedule)).toBe(true);
+    expect(isPluginSettings(blob)).toBe(true);
+  });
+
+  it.each([49, 501, 120.5, '200', undefined])('guard rejects chain_limit_incs %s', (n) => {
+    const blob = v12Blob();
+    (blob.schedule as Record<string, unknown>).chain_limit_incs = n;
+    expect(isScheduleSettings(blob.schedule)).toBe(false);
+    expect(isPluginSettings(blob)).toBe(false);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['zero', 0],
+    ['above max', 9999],
+    ['non-integer', 120.5],
+    ['string', 'abc'],
+  ])('a 1.2 blob with %s chain_limit_incs parses to 200 and keeps every other value', (_l, value) => {
+    const blob = customised();
+    const schedule = blob.schedule as Record<string, unknown>;
+    if (value === undefined) delete schedule.chain_limit_incs;
+    else schedule.chain_limit_incs = value;
+
+    const { settings, migrated } = parseSettings(blob);
+
+    const expected = customised();
+    (expected.schedule as Record<string, unknown>).chain_limit_incs = 200;
+    expect(settings).toEqual(expected);
+    expect(migrated).toBe(false);
+  });
+
+  it('keeps a valid stored chain_limit_incs', () => {
+    const { settings } = parseSettings(customised());
+    expect(settings.schedule.chain_limit_incs).toBe(321);
+  });
+
+  it('normalizeChainLimit replaces an invalid value and leaves a valid one', () => {
+    expect(normalizeChainLimit({ schedule: { chain_limit_incs: 7, x: 1 } })).toEqual({
+      schedule: { chain_limit_incs: 200, x: 1 },
+    });
+    const valid = { schedule: { chain_limit_incs: 77 } };
+    expect(normalizeChainLimit(valid)).toEqual(valid);
+  });
+
+  it.each([
+    ['no schedule key', { schema_version: '1.2' }],
+    ['schedule not an object', { schema_version: '1.2', schedule: 'nope' }],
+    ['schedule null', { schema_version: '1.2', schedule: null }],
+  ])('normalizeChainLimit is a no-op for a blob with %s', (_l, blob) => {
+    expect(normalizeChainLimit(blob)).toEqual(blob);
+  });
+
+  it('parseSettings on a bare blob with a custom guard is untouched by normalisation', () => {
+    const blob = { schema_version: '1.2', expanded: true };
+    let seen: unknown;
+    const result = parseSettings(blob, [], {
+      target: '1.2',
+      known: ['1.2'],
+      guard: (v) => {
+        seen = v;
+        return true;
+      },
+    });
+    expect(seen).toEqual(blob);
+    expect(result.settings as unknown).toEqual(blob);
   });
 });

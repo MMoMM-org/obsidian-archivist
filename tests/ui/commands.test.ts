@@ -137,7 +137,7 @@ describe('registerBackupNowCommand', () => {
     captured.byId.get('archivist-full-backup-now')!.callback!();
 
     expect(fsm.getState()).toBe('BACKUP_RUNNING');
-    expect(fsm.getPendingBackup()).toEqual({ type: 'full', reason: 'scheduled' });
+    expect(fsm.getPendingBackup()).toEqual({ type: 'full', reason: 'manual' });
     expect(notifyCalls).toHaveLength(1);
     expect(notifyCalls[0].message).toBe(S.BACKUP_NOW_FULL_STARTED);
   });

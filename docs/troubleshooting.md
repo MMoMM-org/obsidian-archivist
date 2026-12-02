@@ -110,7 +110,10 @@ index missing or damaged), the snapshots column shows the error and a
 **Retry** button. With diagnostic logging on, **Archivist: Show
 diagnostics** shows the chain
 length since the last full backup, which is the main cause of slow
-loads.
+loads. The chain length is capped by **Settings → Archivist → Backup
+schedule → Full backup after incremental backups** (default 200); lower
+it if loads and restores stay slow. See
+[Settings reference → Backup schedule](settings-reference.md#backup-schedule).
 
 File versions (*Restore…*) and **Show history of current file** read
 one manifest per snapshot. Archivist keeps a copy of each manifest on
@@ -209,16 +212,86 @@ Useful log prefixes:
   a retention prune failed; it runs again after the next prune
   (warning, always logged).
 - Timing lines for slow loads and restores (diagnostic logging only):
-  `snapshot_index_loaded` (snapshot count, download and parse time),
+  `snapshot_index_loaded` (`snapshot_count`, `blob_hash_count`, `bytes`
+  — the size of `snapshot_index.json`, `download_ms` — transfer only,
+  `parse_ms` — parse and validation; without `bytes` the parse time is
+  included in `download_ms`),
+  `browser_snapshots_rendered` (`rows`, `ms`, `trigger`: `initial` or
+  `refresh`) — time from requesting the snapshot list to the rendered
+  Backup Browser snapshot column,
   `manifest_loaded` (`source`: `memory`, `disk` or `dropbox`; snapshot
   type, file count and load time),
   `materialize_done` (how many snapshots a restore had to replay),
   `restore_blob_fetched`, `history_loaded` (File versions and Show
   history: snapshot count, versions found, manifests from memory, disk
   and Dropbox, failed count, time to the first version, longest parse
-  and longest task, total time), `chain_walk_done` (chain length checked at
-  the first backup of a session) and `backup_run_started` /
-  `backup_run_done` (backup kind, reason and duration).
+  and longest task, total time) and `backup_run_started` /
+  `backup_run_done` (backup kind, reason and duration; for a backup
+  that started as incremental but ran as a full backup, the kind is
+  `full`).
+- Backup chain lines (diagnostic logging only unless noted). A chain is
+  one full backup plus the incremental backups after it; see
+  [Settings reference → Backup schedule](settings-reference.md#backup-schedule).
+  - `chain_check_done` (`start_id`, `status`, `length`, `list_calls`,
+    `manifest_downloads`, `ms`) — the chain check before the first
+    backup of a session. `status` is `intact`, `damaged` or `too_long`
+    (10 000 or more incremental backups; handled as a long chain, not
+    as damage).
+    `length` is the number of incremental backups since the full
+    backup. Expect `list_calls` 1 and `manifest_downloads` 0; a stale
+    snapshot index makes the check download the manifests it does not
+    know yet.
+    Replaces `chain_walk_done` from earlier versions, and
+    `dropbox_chain_walk_depth_high` no longer exists.
+  - `chain_limit_reached` (`chain_length`, `limit`) — the chain reached
+    **Full backup after incremental backups**; this backup runs as a
+    full backup instead of an incremental.
+  - `dropbox_chain_broken_falling_back_to_full` (`missing_id`,
+    `referrer_id`, `walked_depth`, `reason`, `local_last_full`,
+    `local_last_inc`; warning, always logged) — the chain check found
+    real damage and a recovery full backup starts. `reason` is
+    `missing_manifest`, `cycle` (a parent link loops back) or
+    `invalid_schema` (an incremental without a parent). This is the
+    only case that shows the *Backup chain incomplete* banner.
+- Full backup lines (diagnostic logging only unless noted). Every full
+  backup carries a `reason`: `scheduled`, `catchup` (a missed scheduled
+  full, or no backup yet), `manual` (the *Force full backup now*
+  command), `chain_limit` or `chain_repair`. *Start now* in the
+  pre-flight notice runs the scheduled full backup early, so its reason
+  is `scheduled`.
+  - `full_decision` (`decision`: `full_due` or `full_not_due`,
+    `reason`, `last_full_at`, `next_scheduled_at`; times in epoch
+    milliseconds) — the scheduler's view of whether a full backup is
+    due. Written only when the decision, reason or last full backup
+    changes, not on every tick. For `full_not_due` the reason is
+    `no_last_full`, `not_yet_due`, `skipped_cycle`,
+    `served_by_preflight_start` or `overdue`. A chain-limit full backup
+    does not appear here; look for `chain_limit_reached`.
+  - `full_started` (`reason`, `chain_length`) — a full backup began.
+    `chain_length` is `null` before the first chain check of the
+    session.
+  - `full_phase` (`phase`: `reading`, `uploading` or `committing`,
+    `total`, `ms`) — the full backup entered a phase; `ms` counts from
+    `full_started`. The last phase before a stall or failure shows
+    where the time went.
+  - `full_committed` (`snapshot_id`, `file_count`, `blob_count`, `ms`)
+    — the full backup was committed.
+  - `full_failed` (`reason`, `code`, `ms`) — the full backup failed;
+    `backup_failed` follows.
+  - `vault_meta_claim_failed` (`code`; warning, always logged) — the
+    first full backup on a new Dropbox folder committed, but recording
+    this vault as the folder's owner failed. The backup itself is fine;
+    the next backup retries the claim.
+- `backup_failed` (`code`, `kind`, `reason`, `ms`, `permanent`; error,
+  always logged) — a backup run failed. `kind` is the kind the run had
+  settled on when it failed (`full` or `inc`; a run that fails before
+  Archivist decides keeps the scheduler's planned kind), `reason` the
+  full backup reason or `null`, `permanent` is `true` for errors that block backups until you
+  act (for example a vault id mismatch). Holds codes only — no error
+  message, since messages can quote vault paths. With diagnostic
+  logging on, `backup_failed_detail` (`code`, `message`, `stack`)
+  follows with the raw error; redact paths before sharing it. The same
+  detail is in the error details window opened from the status bar.
 - `full_schedule_check` — at startup: when the last full backup ran,
   when the next one is due, and whether one is overdue (diagnostic
   logging only).

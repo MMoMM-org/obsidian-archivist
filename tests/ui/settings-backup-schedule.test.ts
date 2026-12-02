@@ -4,7 +4,14 @@ import { describe, expect, it } from 'vitest';
 import { renderBackupSchedule } from '../../src/ui/settings/sections/BackupSchedule';
 import { RecordingSectionHost } from '../fixtures/recording-section-host';
 import type { SettingsContext } from '../../src/ui/settings/context';
-import { DEFAULT_SETTINGS, type PluginSettings } from '../../src/model/Settings';
+import {
+  CHAIN_LIMIT_DEFAULT,
+  CHAIN_LIMIT_MAX,
+  CHAIN_LIMIT_MIN,
+  DEFAULT_SETTINGS,
+  type PluginSettings,
+} from '../../src/model/Settings';
+import { guardWrite } from '../../src/ui/settings/DefinitionBuilderHost';
 import { S } from '../../src/ui/strings';
 
 interface StubOpts {
@@ -91,6 +98,7 @@ describe('renderBackupSchedule — fields present', () => {
       'Full backup day',
       S.SETTINGS_FULL_TIME,
       S.SETTINGS_INC_INTERVAL,
+      S.SETTINGS_CHAIN_LIMIT,
       S.SETTINGS_STARTUP_GRACE,
       S.SETTINGS_QUIET_PERIOD,
       'Active backup window',
@@ -295,6 +303,77 @@ describe('renderBackupSchedule — onChange wiring', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Chain limit (spec 004 F2) — writes go through the host's guard, like Obsidian
+// ---------------------------------------------------------------------------
+
+describe('renderBackupSchedule — chain limit field (F2)', () => {
+  function chainLimitField(harness = makeCtx()) {
+    const host = new RecordingSectionHost();
+    renderBackupSchedule(host, harness.ctx);
+    return host.findField('number', S.SETTINGS_CHAIN_LIMIT)!;
+  }
+
+  /** Mirrors DefinitionBuilderHost: onChange runs only when the guard accepts. */
+  async function write(harness: ReturnType<typeof makeCtx>, value: unknown): Promise<void> {
+    const field = chainLimitField(harness);
+    const verdict = guardWrite(field, value);
+    if (verdict.accept) await field.onChange(verdict.value as number);
+  }
+
+  it('renders with label, description, bounds and the default value', () => {
+    const field = chainLimitField();
+    expect(field.key).toBe('schedule.chain_limit_incs');
+    expect(field.description).toBe(S.SETTINGS_CHAIN_LIMIT_DESC(CHAIN_LIMIT_MIN, CHAIN_LIMIT_MAX));
+    expect(field.value).toBe(CHAIN_LIMIT_DEFAULT);
+    expect(field.value).toBe(200);
+    expect(field.min).toBe(CHAIN_LIMIT_MIN);
+    expect(field.max).toBe(CHAIN_LIMIT_MAX);
+  });
+
+  it('chain limit description states the CHAIN_LIMIT_MIN–CHAIN_LIMIT_MAX range', () => {
+    const field = chainLimitField();
+    expect(field.description).toBe(S.SETTINGS_CHAIN_LIMIT_DESC(CHAIN_LIMIT_MIN, CHAIN_LIMIT_MAX));
+    expect(field.description).toBe(
+      'Start a new chain with a full backup after this many incremental backups. Lower values keep restores fast, higher values mean fewer full backups. 50–500.',
+    );
+  });
+
+  it('shows the stored value, not the default', () => {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      schedule: { ...DEFAULT_SETTINGS.schedule, chain_limit_incs: 75 },
+    };
+    expect(chainLimitField(makeCtx({ settings })).value).toBe(75);
+  });
+
+  it('entering 120 saves schedule.chain_limit_incs = 120 (AC2)', async () => {
+    const harness = makeCtx();
+    await write(harness, 120);
+    expect(harness.updates).toHaveLength(1);
+    expect(harness.updates[0].schedule).toEqual({ ...DEFAULT_SETTINGS.schedule, chain_limit_incs: 120 });
+  });
+
+  it('accepts the bounds 50 and 500', async () => {
+    const harness = makeCtx();
+    await write(harness, 50);
+    await write(harness, 500);
+    expect(harness.updates.map((u) => u.schedule?.chain_limit_incs)).toEqual([50, 500]);
+  });
+
+  it.each([49, 501, 120.5, 'abc', Number.NaN])('rejects %s and leaves the stored value unchanged (AC3)', async (v) => {
+    const harness = makeCtx();
+    await write(harness, v);
+    expect(harness.updates).toHaveLength(0);
+  });
+
+  it('explains a non-integer with the sentence-case integer message', () => {
+    const field = chainLimitField();
+    expect(field.validate?.(120.5)).toBe(S.SETTINGS_CHAIN_LIMIT_INTEGER);
+    expect(field.validate?.(120)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Control keys (spec 002 T2.1) — dotted PluginSettings paths
 // ---------------------------------------------------------------------------
 
@@ -313,6 +392,7 @@ describe('renderBackupSchedule — control keys', () => {
       'schedule.full_day_of_week',
       'schedule.full_time_of_day',
       'schedule.inc_interval_minutes',
+      'schedule.chain_limit_incs',
       'schedule.startup_grace_minutes',
       'schedule.quiet_after_event_minutes',
       'schedule.active_window_enabled',

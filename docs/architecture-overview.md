@@ -59,7 +59,8 @@ Two kinds of snapshots:
 
 - **Full** — every file in the vault is recorded in the manifest.
   These are the anchors. Created on first backup, on schedule (default
-  weekly), or any time the chain breaks.
+  weekly), when the chain reaches its length limit, or any time the
+  chain breaks.
 - **Incremental (inc)** — only the files that changed since the last
   snapshot are recorded; the rest are inherited from the parent. Forms
   a chain back to the most recent full.
@@ -69,8 +70,21 @@ chain (inc → inc → … → full), merging each manifest's "what changed"
 forward, until it has the complete file map for that snapshot. This is
 what `materializeVaultStateAt(snapshot_id)` does.
 
-If a manifest in the chain is missing or corrupt, the chain is **broken**
-and Archivist falls back to a fresh full backup on the next cycle.
+A chain is one full backup plus the incremental backups after it. Its
+length is capped by **Full backup after incremental backups** (default
+200): once the chain holds that many incremental backups, the next
+backup that would have been incremental runs as a full backup and
+starts a new chain. A restore therefore reads at most limit + 1
+manifests. A long chain on its own is never treated as damage.
+
+If a manifest in the chain is missing or corrupt, the chain is **broken**.
+Missing manifests and looping parent links are detected at start-up,
+before the first backup of the session, from one listing of the
+snapshot folder plus the snapshot index — no manifest downloads in the
+common case. Archivist then shows the *Backup chain incomplete* banner
+and runs a fresh full backup. Corrupt manifest content is caught when
+the manifest is read (by a restore, the Backup Browser or File
+versions), not by the start-up check.
 Older snapshots in the broken chain become unreadable through the plugin
 UI but are still listed (for transparency) and remain accessible through
 the standalone CLI tool, which can recover what's still intact.
