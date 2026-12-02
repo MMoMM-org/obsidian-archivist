@@ -82,6 +82,7 @@ export function checkChainCore(input: ChainCheckInput): ChainCheckStep {
     referrer = cursor;
     cursor = entry.parent_id;
   }
+  // Unreachable: cursor never becomes null (a null parent_id returns above). Type-narrowing fallback only.
   return damaged('invalid_schema', null, referrer, incs);
 }
 
@@ -96,7 +97,7 @@ class CaseInsensitiveIdSet extends Set<string> {
 }
 
 /** Per-link mode: existence is proven by the download itself, so every id "exists" up front. */
-class AssumeAllExist extends Set<string> {
+class AlwaysExistsSet extends Set<string> {
   override has(): boolean {
     return true;
   }
@@ -187,7 +188,7 @@ export async function checkChain(
       entries.set(e.id, { type: e.type, parent_id: e.parent_id });
     }
   } else {
-    existingIds = new AssumeAllExist();
+    existingIds = new AlwaysExistsSet();
   }
 
   // The walk runs in segments: each `needs_manifest` ends one and the next

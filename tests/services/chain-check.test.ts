@@ -259,6 +259,15 @@ describe('checkChain — with listSnapshotEntries (listing mode)', () => {
     });
   });
 
+  it('loop guard counts INCs walked before a resume: stale link at depth 2, chain past the guard → too_long', async () => {
+    const c = buildChain(CHAIN_CHECK_MAX_DEPTH + 1);
+    const dbx = makeDropbox(c);
+    const staleIndex = indexEntries(c, c.ids.filter((_, i) => i !== 2));
+    const { result, stats } = await checkChain(deps(dbx, () => Promise.resolve(staleIndex)), c.headId);
+    expect(result).toEqual({ status: 'too_long', lengthAtLeast: CHAIN_CHECK_MAX_DEPTH });
+    expect(stats).toEqual({ list_calls: 1, manifest_downloads: 1 });
+  });
+
   it('downloaded manifest is PATH_NOT_FOUND → damaged missing_manifest', async () => {
     const c = buildChain(3);
     const dbx = makeDropbox(c, {
@@ -353,6 +362,15 @@ describe('checkChain — without listSnapshotEntries (per-link download mode)', 
     const { result, stats } = await checkChain(deps(dbx), c.headId);
     expect(result).toEqual({ status: 'intact', length: 150 });
     expect(stats.manifest_downloads).toBe(151);
+  });
+
+  it('loop guard holds across per-link resumes: CHAIN_CHECK_MAX_DEPTH + 1 INCs → too_long', async () => {
+    const c = buildChain(CHAIN_CHECK_MAX_DEPTH + 1);
+    const dbx = makeDropbox(c);
+    const { result, stats } = await checkChain(deps(dbx), c.headId);
+    expect(result).toEqual({ status: 'too_long', lengthAtLeast: CHAIN_CHECK_MAX_DEPTH });
+    // Links at depth 0..MAX_DEPTH-1 are downloaded; the guard fires before the link at MAX_DEPTH is fetched.
+    expect(stats).toEqual({ list_calls: 0, manifest_downloads: CHAIN_CHECK_MAX_DEPTH });
   });
 
   it('a download PATH_NOT_FOUND is a missing manifest', async () => {
