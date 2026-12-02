@@ -1,0 +1,46 @@
+# Specification: 004-chain-depth-cap
+
+## Status
+
+| Field | Value |
+|-------|-------|
+| **Created** | 2026-12-02 |
+| **Current Phase** | SDD |
+| **Decomposition tier** | {{DECOMPOSITION_TIER}} |
+| **Model tier** | {{MODEL_TIER}} |
+| **Last Updated** | 2026-12-02 |
+
+## Documents
+
+| Document | Status | Notes |
+|----------|--------|-------|
+| requirements.md | completed | 8 features, 26 acceptance criteria |
+| solution.md | in_progress | |
+| plan/ | pending | |
+
+**Status values**: `pending` | `in_progress` | `completed` | `skipped`
+
+**Decomposition tier**: `Direct` (no plan) | `Incremental` (phase plan). Set by the classifier at the decomposition step and confirmed by the user; leave the placeholder until then. Read back by `spec.py --read`, which treats anything it does not recognise as absent.
+
+**Model tier**: `routine` | `hard` | `frontier`. The classifier recommends it at the decomposition step and the user confirms it; leave the placeholder until then. `spec.py --read` treats anything it does not recognise as absent.
+
+## Decisions Log
+
+| Date | Decision | Rationale |
+|------|----------|-----------|
+| 2026-12-02 | Spec created for issue #146 | Chain depth cap (`CHAIN_WALK_MAX_DEPTH = 100`) treats a long intact chain as corruption; chain length also drives restore latency. |
+| 2026-12-02 | Scope includes #141 (timing logs) | The issue defers the #146 decision until #141 shows the real walk cost; combining both lets the timing instrumentation ship with the fix instead of blocking it. |
+| 2026-12-02 | Start with PRD, Standard research mode | Narrow fix; parallel one-shot research agents are enough. |
+| 2026-12-02 | #141 scope narrowed to the gaps left after PR #147 | Research found PR #147 (`4c13c39`) already shipped `snapshot_index_loaded`, `manifest_loaded`, `materialize_done`, `restore_blob_fetched`, `chain_walk_done`, `full_schedule_check`, `backup_run_*`. Remaining in scope: FULL reason (incl. booking the fallback FULL as FULL), scheduler decision reasons (log on change), FULL lifecycle events, `browser_snapshots_rendered` + index bytes / true parse time. |
+| 2026-12-02 | Strategy: proactive chain-length FULL + no corruption signal for `depth_exceeded` | Keeps restore chains short (the issue comment's latency concern), not just the startup walk. A long intact chain is not corruption: no banner, no `warn`. Rejected: schedule-derived cap and verified-link cursor alone — neither bounds restore latency. |
+| 2026-12-02 | Chain-length threshold is a user setting; default value decided in the SDD | User choice (non-default; recommendation was a fixed constant). SDD must justify the default from FULL cost vs restore/walk cost. |
+| 2026-12-02 | `backup_failed` raw `message`/`stack` logging fixed in this spec | User choice (non-default; recommendation was a separate issue). Violates solution.md:1270 (no verbatim SDK messages, no paths in default logs). |
+| 2026-12-02 | PRD approved, continue to SDD | User approval. Open for SDD: default and range of the chain limit; whether a scheduled FULL still runs shortly after a chain-limit FULL. |
+
+
+## Context
+
+GitHub issue [#146](https://github.com/MMoMM-org/obsidian-archivist/issues/146). `walkChainToFull` (`src/services/BackupService.ts`) returns `broken: true, reason: 'depth_exceeded'` at depth 100; `runIncremental` then logs `dropbox_chain_broken_falling_back_to_full`, fires `onChainCorruptionDetected` (recovery banner) and runs a FULL. With weekly FULLs and 15-minute incrementals a week can hold ~670 incrementals. Restore reads (`RestoreService.loadChainToFull`) download the chain sequentially, so chain length matters for read latency too. Also covers #141 (timing logs for browser load, restore and scheduler decisions). Related: #144 (scheduler bug, fixed), #64 / #131.
+
+---
+*This file is managed by the xdd-meta skill.*
