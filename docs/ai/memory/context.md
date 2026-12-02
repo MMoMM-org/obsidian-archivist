@@ -2,10 +2,11 @@
 
 <!-- reconciled 2026-11-27 (#68) — replaces the 2026-04-23..28 snapshot -->
 
-## Current state (2026-11-30)
+## Current state (2026-12-02)
 
-- Latest release **0.15.0**, listed in the official community plugin registry.
-- Open P1 issues: #146 (chain depth cap vs long intact chain), #141 (timing logs). P2: #163, #164, #165, #167. Needs the user: #73 (README screenshots). Priority labels: `P0-must` / `P1-should` / `P2-could`.
+- Latest release **0.15.3**, listed in the official community plugin registry.
+- **Spec 004 (`docs/XDD/specs/004-chain-depth-cap/`) is Ready** on branch `spec/146-chain-depth-cap`: covers #146 (chain-limit FULL, length ≠ damage, listing-based start-up check) and the remaining #141 diagnostics + privacy-safe `backup_failed`. Incremental tier, model tier hard. Next: `/implement 004`.
+- Open issues: #146 + #141 (spec 004), #178 (FULL re-uploads every blob — follow-up), #177 (dev-only audit findings, wait for upstream). P2: #165, #167. #153 settings icon. Needs the user: #73 (README screenshots). Priority labels: `P0-must` / `P1-should` / `P2-could`.
 - Local `node_modules` in the Docker container is stale (obsidian 1.12.3 vs lock 1.14.4) → `npm run build` / `lint` fail locally on untouched files; CI is the source of truth until a non-sandboxed `npm ci`.
 
 ## Done (history)
