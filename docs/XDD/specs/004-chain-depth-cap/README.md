@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-02 |
-| **Current Phase** | SDD |
+| **Current Phase** | PLAN |
 | **Decomposition tier** | {{DECOMPOSITION_TIER}} |
 | **Model tier** | {{MODEL_TIER}} |
 | **Last Updated** | 2026-12-02 |
@@ -15,7 +15,7 @@
 | Document | Status | Notes |
 |----------|--------|-------|
 | requirements.md | completed | 8 features, 26 acceptance criteria |
-| solution.md | in_progress | |
+| solution.md | completed | ADR-1…ADR-8 confirmed |
 | plan/ | pending | |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
@@ -36,7 +36,11 @@
 | 2026-12-02 | Chain-length threshold is a user setting; default value decided in the SDD | User choice (non-default; recommendation was a fixed constant). SDD must justify the default from FULL cost vs restore/walk cost. |
 | 2026-12-02 | `backup_failed` raw `message`/`stack` logging fixed in this spec | User choice (non-default; recommendation was a separate issue). Violates solution.md:1270 (no verbatim SDK messages, no paths in default logs). |
 | 2026-12-02 | PRD approved, continue to SDD | User approval. Open for SDD: default and range of the chain limit; whether a scheduled FULL still runs shortly after a chain-limit FULL. |
-
+| 2026-12-02 | FULL cost (full re-upload) left for a separate issue | User choice, tracked in #178. Default chain limit chosen with today's FULL cost; see solution.md CON-4. |
+| 2026-12-02 | ADR-2: start-up chain check via one `snapshots/` listing + index parent links | Cost independent of chain length; still detects missing/looping links. Corrupt-content manifests are caught on read instead. |
+| 2026-12-02 | ADR-5: `schedule.chain_limit_incs` default 200, range 50–500 (settings schema 1.2) | ~32 INCs per writing day → covers a normal week between weekly FULLs; restore reads ≤ 201 manifests. |
+| 2026-12-02 | ADR-6: scheduled FULL slots unaffected by chain-limit FULLs | Predictable schedule, no new scheduler rule. |
+| 2026-12-02 | ADR-3, ADR-4, ADR-7, ADR-8 confirmed; SDD complete | In-memory chain length in BackupService; effective run kind flows back to main.ts; five FULL reasons; diagnostics placement and privacy-safe `backup_failed`. |
 
 ## Context
 
