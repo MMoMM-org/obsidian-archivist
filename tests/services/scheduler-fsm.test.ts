@@ -1324,3 +1324,241 @@ describe('SchedulerFSM — FULL committed exactly at the slot', () => {
     expect(h.fsm.getPendingBackup()?.type).toBe('full');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Spec 004 T1.4 — FULL reasons (ADR-7), overdue reason codes, full_decision
+// ---------------------------------------------------------------------------
+
+describe('SchedulerFSM — manual FULL reason (ADR-7)', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("triggerBackupNow('full') books a FULL with reason 'manual'", () => {
+    const { fsm } = makeFSM();
+    expect(fsm.triggerBackupNow('full')).toBe('started');
+    expect(fsm.getPendingBackup()).toEqual({ type: 'full', reason: 'manual' });
+  });
+
+  it('onBackupSuccess after a manual FULL clears planner state like any FULL, keeping catch-up', () => {
+    // Catch-up pending (fresh install), preflight shown and skipped, then a
+    // manual FULL. It clears override / skip / preflight bookkeeping and
+    // dismisses the notice; only a catch-up FULL clears the catch-up flag.
+    const scheduled = new Date('2026-04-26T03:00:00').getTime();
+    const nextScheduled = new Date('2026-05-03T03:00:00').getTime();
+    const h = makeFSM({
+      schedule: { startup_grace_minutes: 0, quiet_after_event_minutes: 0 },
+      lastFullCommitAt: null,
+      now: () => scheduled - 5 * 60 * 1000,
+    });
+    h.fsm.recoverOnStartup();
+    h.fsm.onLayoutReady();
+    vi.advanceTimersByTime(1);
+    h.fsm.tick(); // preflight fires, catch-up FULL starts
+    h.fsm.onBackupFailure(); // → ERROR, catch-up still pending
+    h.preflightHost.shown[0].onSkip();
+    expect(h.fsm.getSkippedCycle()).toBe(scheduled);
+    expect(h.fsm.getNextScheduledFullAt()).toBe(nextScheduled);
+
+    h.fsm.triggerBackupNow('full');
+    h.fsm.onBackupSuccess();
+
+    expect(h.fsm.getState()).toBe('READY');
+    expect(h.fsm.getPendingBackup()).toBeNull();
+    expect(h.fsm.getSkippedCycle()).toBeNull();
+    expect(h.fsm.getNextScheduledFullAt()).toBe(scheduled);
+    expect(h.preflightHost.dismissCalls).toBe(1);
+    expect(h.fsm.hasPendingCatchup()).toBe(true);
+  });
+});
+
+describe('SchedulerFSM — overdueStatus() reason codes', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  interface OverdueProbe {
+    overdueStatus(): { overdue: boolean; reason: string };
+  }
+  const overdueStatusOf = (fsm: SchedulerFSM): { overdue: boolean; reason: string } =>
+    (fsm as unknown as OverdueProbe).overdueStatus();
+
+  it('no_last_full when no FULL has been committed', () => {
+    const { fsm } = makeFSM({ lastFullCommitAt: null });
+    expect(overdueStatusOf(fsm)).toEqual({ overdue: false, reason: 'no_last_full' });
+  });
+
+  it('not_yet_due when the next slot after the last FULL is still ahead', () => {
+    const now = new Date('2026-04-23T12:00:00').getTime();
+    const { fsm } = makeFSM({ lastFullCommitAt: now - 3 * 24 * 3600 * 1000, now: () => now });
+    expect(overdueStatusOf(fsm)).toEqual({ overdue: false, reason: 'not_yet_due' });
+  });
+
+  it('skipped_cycle when the user skipped the missed slot', () => {
+    const scheduled = new Date('2026-04-26T03:00:00').getTime();
+    const nowRef = { value: scheduled - 5 * 60 * 1000 };
+    const h = makeFSM({
+      schedule: { startup_grace_minutes: 0, quiet_after_event_minutes: 0 },
+      lastFullCommitAt: scheduled - 7 * 24 * 3600 * 1000 + 5 * 60 * 1000,
+      now: () => nowRef.value,
+    });
+    h.fsm.onLayoutReady();
+    vi.advanceTimersByTime(1);
+    h.fsm.tick();
+    h.preflightHost.shown[0].onSkip();
+    nowRef.value = scheduled + 60 * 1000;
+    expect(overdueStatusOf(h.fsm)).toEqual({ overdue: false, reason: 'skipped_cycle' });
+  });
+
+  it('served_by_preflight_start when a FULL ran within the preflight lead before the slot', () => {
+    const scheduled = new Date('2026-04-26T03:00:00').getTime();
+    const { fsm } = makeFSM({
+      lastFullCommitAt: scheduled - 4 * 60 * 1000,
+      now: () => scheduled + 13 * 60 * 1000,
+    });
+    expect(overdueStatusOf(fsm)).toEqual({ overdue: false, reason: 'served_by_preflight_start' });
+  });
+
+  it('overdue when a slot passed since the last FULL', () => {
+    const { fsm } = makeFSM({
+      lastFullCommitAt: new Date('2026-05-15T11:22:00').getTime(),
+      now: () => new Date('2026-05-17T10:37:00').getTime(),
+    });
+    expect(overdueStatusOf(fsm)).toEqual({ overdue: true, reason: 'overdue' });
+  });
+});
+
+describe('SchedulerFSM — full_decision diagnostic line (F6)', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  // Weekly Sunday 03:00; last FULL a few minutes after the previous slot so
+  // the next slot after it is exactly `scheduled`.
+  const scheduled = new Date('2026-04-26T03:00:00').getTime();
+  const nextScheduled = new Date('2026-05-03T03:00:00').getTime();
+  const lastFull = scheduled - 7 * 24 * 3600 * 1000 + 5 * 60 * 1000;
+
+  function decisions(logger: Logger): unknown[] {
+    return vi
+      .mocked(logger.debug)
+      .mock.calls.filter((call) => call[0] === 'full_decision')
+      .map((call) => call[1]);
+  }
+
+  function readyHarness(nowRef: { value: number }, queueSize = 0): ReturnType<typeof makeFSM> {
+    const h = makeFSM({
+      schedule: { startup_grace_minutes: 0, quiet_after_event_minutes: 0 },
+      lastFullCommitAt: lastFull,
+      queueSize,
+      now: () => nowRef.value,
+    });
+    h.fsm.onLayoutReady();
+    vi.advanceTimersByTime(1);
+    expect(h.fsm.getState()).toBe('READY');
+    return h;
+  }
+
+  it('logs once on the first tick, stays silent on identical ticks, logs again when the slot is due', () => {
+    const nowRef = { value: scheduled - 2 * 3600 * 1000 };
+    const h = readyHarness(nowRef);
+
+    h.fsm.tick();
+    expect(decisions(h.logger)).toEqual([
+      {
+        decision: 'full_not_due',
+        reason: 'not_yet_due',
+        last_full_at: lastFull,
+        next_scheduled_at: scheduled,
+      },
+    ]);
+
+    for (let i = 0; i < 5; i++) h.fsm.tick();
+    expect(decisions(h.logger)).toHaveLength(1);
+
+    nowRef.value = scheduled;
+    h.fsm.tick();
+    expect(h.fsm.getPendingBackup()).toEqual({ type: 'full', reason: 'scheduled' });
+    expect(decisions(h.logger)).toHaveLength(2);
+    expect(decisions(h.logger)[1]).toEqual({
+      decision: 'full_due',
+      reason: 'scheduled',
+      last_full_at: lastFull,
+      next_scheduled_at: scheduled,
+    });
+  });
+
+  it('logs again when a runtime catch-up is flagged', () => {
+    const nowRef = { value: scheduled - 2 * 3600 * 1000 };
+    const h = readyHarness(nowRef);
+    h.fsm.tick();
+
+    nowRef.value = scheduled + 2 * 3600 * 1000; // slept across the slot
+    h.fsm.tick();
+    expect(h.fsm.getPendingBackup()).toEqual({ type: 'full', reason: 'catchup' });
+    expect(decisions(h.logger)).toHaveLength(2);
+    expect(decisions(h.logger)[1]).toEqual({
+      decision: 'full_due',
+      reason: 'catchup',
+      last_full_at: lastFull,
+      next_scheduled_at: nextScheduled,
+    });
+  });
+
+  it('logs again when last_full_at changes while the pending backup was an inc', () => {
+    // main.ts may turn the FSM's inc into a chain-limit FULL; the FSM only
+    // sees the new last FULL time, which changes the memo key.
+    const nowRef = { value: scheduled - 2 * 3600 * 1000 };
+    const h = readyHarness(nowRef, 1);
+    h.fsm.tick();
+    expect(h.fsm.getPendingBackup()).toEqual({ type: 'inc' });
+    expect(decisions(h.logger)).toHaveLength(1);
+
+    const chainLimitFullAt = nowRef.value;
+    h.setLastFullCommitAt(chainLimitFullAt);
+    h.setQueueSize(0);
+    h.fsm.onBackupSuccess();
+    nowRef.value += 60 * 1000;
+    h.fsm.tick();
+
+    expect(decisions(h.logger)).toHaveLength(2);
+    expect(decisions(h.logger)[1]).toEqual({
+      decision: 'full_not_due',
+      reason: 'not_yet_due',
+      last_full_at: chainLimitFullAt,
+      next_scheduled_at: scheduled,
+    });
+  });
+
+  it('recoverOnStartup logs full_decision alongside full_schedule_check', () => {
+    const now = new Date('2026-04-23T12:00:00').getTime();
+    const tenDaysAgo = now - 10 * 24 * 3600 * 1000;
+    const h = makeFSM({ lastFullCommitAt: tenDaysAgo, now: () => now });
+
+    h.fsm.recoverOnStartup();
+
+    expect(h.logger.debug).toHaveBeenCalledWith('full_schedule_check', expect.any(Object));
+    expect(decisions(h.logger)).toEqual([
+      {
+        decision: 'full_due',
+        reason: 'catchup',
+        last_full_at: tenDaysAgo,
+        next_scheduled_at: scheduled,
+      },
+    ]);
+  });
+
+  it('recoverOnStartup logs full_decision on a fresh install', () => {
+    const now = new Date('2026-04-23T12:00:00').getTime();
+    const h = makeFSM({ lastFullCommitAt: null, now: () => now });
+
+    h.fsm.recoverOnStartup();
+
+    expect(h.logger.info).toHaveBeenCalledWith('catchup_flagged_fresh_install');
+    expect(decisions(h.logger)).toEqual([
+      {
+        decision: 'full_due',
+        reason: 'catchup',
+        last_full_at: null,
+        next_scheduled_at: scheduled,
+      },
+    ]);
+  });
+});
