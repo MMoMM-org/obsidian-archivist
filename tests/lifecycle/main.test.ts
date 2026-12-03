@@ -224,4 +224,14 @@ describe('LazyDropboxProxy', () => {
     await expect(proxy.downloadJsonMeasured('/x.json', { corruptionCode: 'C' })).resolves.toBe(measured);
     expect(downloadJsonMeasured).toHaveBeenCalledWith('/x.json', { corruptionCode: 'C' });
   });
+
+  it('forwards listFolderMeasured to the real client', async () => {
+    const measured = { entries: [{ tag: 'file' as const, path: '/c/aa/x' }], requests: 2 };
+    const listFolderMeasured = vi.fn(async () => measured);
+    const proxy = new LazyDropboxProxy();
+    proxy.set({ listFolderMeasured } as unknown as DropboxClient);
+
+    await expect(proxy.listFolderMeasured('/c', { recursive: true })).resolves.toBe(measured);
+    expect(listFolderMeasured).toHaveBeenCalledWith('/c', { recursive: true });
+  });
 });

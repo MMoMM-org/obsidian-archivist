@@ -17,6 +17,7 @@ import { CorruptionError, PathError } from '../model/Errors';
 import type { DropboxClient, ListFolderEntry } from '../infra/DropboxClient';
 import type { Logger } from '../infra/Logger';
 import type { SnapshotIndexStore } from './SnapshotIndexStore';
+import { referencedHashes } from './BlobInventory';
 import { gcLockPath, contentFolderPath, vaultRoot } from '../util/paths';
 
 // ---------------------------------------------------------------------------
@@ -245,13 +246,7 @@ export class GCService {
     }
     if (index === null) return null;
 
-    const set = new Set<string>();
-    for (const entry of index.snapshots) {
-      for (const hash of entry.blob_hashes) {
-        set.add(hash);
-      }
-    }
-    return set;
+    return referencedHashes(index);
   }
 
   private async removeLock(): Promise<void> {

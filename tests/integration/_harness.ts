@@ -126,6 +126,14 @@ export class MockDropboxClient {
     return entries;
   }
 
+  /** The fake has no pages: every listing costs one request. */
+  async listFolderMeasured(
+    path: string,
+    opts?: { recursive?: boolean },
+  ): Promise<{ entries: ListFolderEntry[]; requests: number }> {
+    return { entries: await this.listFolder(path, opts), requests: 1 };
+  }
+
   async deleteV2(path: string): Promise<void> {
     this.maybeThrow('deleteV2');
     if (!this.store.delete(path)) {

@@ -119,6 +119,12 @@ export class LazyDropboxProxy {
     return this.client.listFolder(...args);
   }
 
+  listFolderMeasured(
+    ...args: Parameters<DropboxClient['listFolderMeasured']>
+  ): ReturnType<DropboxClient['listFolderMeasured']> {
+    return this.client.listFolderMeasured(...args);
+  }
+
   deleteV2(...args: Parameters<DropboxClient['deleteV2']>): ReturnType<DropboxClient['deleteV2']> {
     return this.client.deleteV2(...args);
   }
