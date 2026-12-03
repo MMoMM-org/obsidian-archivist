@@ -52,6 +52,7 @@ Proves blob reuse end to end and documents the new default, log lines and guaran
      - a fresh foreign `gc_lock` at commit time → no snapshot recorded, retryable failure; after the lock is gone the next run commits `[PRD F2 AC7]`
      - "Repair backup index" started during a backup → runs after it; the rebuilt index contains the backup's row `[PRD F2 AC9]`
      - unload during a GC sweep → no further delete after the abort; a queued backup does not run `[PRD F2 AC8]`
+     - a backup that becomes due while a GC or retention job is running starts only after that job has settled (no upload, no commit before) `[PRD F2 AC3]` (added at the phase 3 checkpoint: no lifecycle-level test covered it)
      - corrupt snapshot index → FULL falls back to uploading everything and succeeds `[PRD F1 AC5]`
      - INC after copying files with existing content uploads no content `[PRD F3 AC1]`
      - request count: FULL on an unchanged vault issues listing/index requests only (no blob uploads)

@@ -157,7 +157,7 @@ CON-6 **Spec 004 stays authoritative** for when a FULL runs, FULL reasons, chain
 ### Implementation Boundaries
 
 - **Must Preserve:** backup format (CON-1); commit order steps 2–7; ROB-001 double conflict check; spec 004 FULL decision and reasons; GC's index-first/list-second order and age gate; restore and startup recovery (they never read `content/` listings).
-- **Can Modify:** FULL step-1 upload set; INC step-1 upload set; `commitSnapshot` gains a re-check between step 1 and step 2; GC reuses the extracted index helper and exposes its lock freshness check; GC and retention accept an abort signal; MaintenanceScheduler runs its whole job (incl. saving `last_retention_at`) through an injected exclusive runner; main.ts wiring of backup/retention/GC/repair; Commands deps; `LazyDropboxProxy`; settings schema 1.3 and `CHAIN_LIMIT_DEFAULT`.
+- **Can Modify:** FULL step-1 upload set; INC step-1 upload set; `commitSnapshot` gains a re-check between step 1 and step 2; GC reuses the extracted index helper and exposes its lock freshness check; GC and retention accept an abort signal; MaintenanceScheduler runs its whole job (incl. saving `last_retention_at`) through an injected exclusive runner; main.ts wiring of backup/retention/GC/repair; Commands deps; `RepairService.gcOrphanContent` signal pass-through; `LazyDropboxProxy`; settings schema 1.3 and `CHAIN_LIMIT_DEFAULT`.
 - **Must Not Touch:** retention tier logic and what retention keeps; what GC deletes (incl. non-hash files in `content/`) and GC's failure on a missing `content/` folder; `gc_lock` format and staleness rule; RestoreService; StartupRecovery; snapshot index schema.
 
 ### External Interfaces
@@ -393,6 +393,17 @@ runIfDue(now?, signal?) / runNow(now?, signal?)  # checks signal before each sna
 # src/services/MaintenanceScheduler.ts
 deps.runExclusive?: <T>(job: (signal: AbortSignal) => Promise<T>) => Promise<T>
 runJob: runExclusive(async (signal) => { await runRetention(signal); const fresh = await loadIndex(); await saveIndex({ ...fresh, last_retention_at }) })
+  # retention gets one signal aborted by scheduler.onunload() or the queue's job signal; aborted (with or without
+  # runExclusive) → no last_retention_at, MAINTENANCE_FAILED. MAINTENANCE_STARTED is emitted when the job starts,
+  # not when it is queued.
+
+# src/services/RepairService.ts
+gcOrphanContent(signal?) forwards the signal to GCService.sweep (manual GC stops at unload, ADR-10)
+
+# src/main.ts
+runQueued(kind, job): jobQueue.run + blobInventory.invalidate() in finally for retention, retention_manual, gc, gc_manual
+backup run timing (runStartedAt, backup_run_started) starts inside the backup job, so durations exclude queue waits
+GC_IN_PROGRESS: info backup_deferred, lastErrorRef set (status-bar click explains the warning icon), fsm.onBackupFailure()
 
 # src/services/BackupService.ts
 deps.blobInventory?: BlobInventory      # optional: absent → FULL uploads every unique blob as today; INC uses
@@ -629,6 +640,9 @@ Not applicable.
   - `job_waited { job, behind, ms }` — `info` from 10 minutes of waiting
   - `full_committed` gains `reused_count`; `blob_count` now counts uploaded blobs (from the plan; blobs re-uploaded by the re-check are not counted)
   - `gc_aborted { deleted_count }`, `retention_aborted { pruned_count }` — `info`, only when unload aborts a clean-up job
+  - `backup_deferred { code, kind, reason }` — `info`, a backup refused by a foreign `gc_lock` (`GC_IN_PROGRESS`); kind/reason are run enums
+  - closed-queue family, `debug`, one per caller: `backup_dropped_queue_closed { code }`, `gc_sweep_dropped_queue_closed { code }`, `job_dropped_queue_closed { job }` (Commands), `maintenance_retention_dropped`
+  - `maintenance_retention_aborted` — `debug`, scheduler companion of `retention_aborted`
 - **Error codes:** errors from listing/index reach logs only via the Logger's `error` reduction (#180).
 - **Performance:** set intersections are O(n) over hashes; no extra vault reads.
 

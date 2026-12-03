@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: Job queue wiring"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 3
 ---
@@ -34,7 +34,7 @@ phase: 3
 
 Routes every backup, clean-up and repair entry point through one queue and hands the inventory to BackupService.
 
-- [ ] **T3.1 Wire JobQueue and BlobInventory** `[activity: backend-integration]`
+- [x] **T3.1 Wire JobQueue and BlobInventory** `[activity: backend-integration]`
 
   1. Prime: `[ref: SDD/Integration Points]` `[ref: SDD/System Context Diagram]`
   2. Test:
@@ -47,10 +47,10 @@ Routes every backup, clean-up and repair entry point through one queue and hands
   3. Implement: `src/main.ts` — construct `JobQueue` and `BlobInventory` (vault prefix scoped), wrap the six entry points, pass `runExclusive` to MaintenanceScheduler, invalidate inside retention/GC jobs, pass inventory to BackupService, handle `JOB_QUEUE_CLOSED` first in the backup handler, close on unload; `src/services/MaintenanceScheduler.ts` — optional `runExclusive`, reload index before save; `src/ui/Commands.ts` — `jobQueue` in `RepairCommandsDeps` and `RetentionCommandsDeps`; swallow `JOB_QUEUE_CLOSED` silently (debug only)
   4. Validate: lifecycle, commands, maintenance and full suite green; typecheck; lint
   5. Success:
-     - [ ] Backup, clean-up and repair never overlap on one device `[ref: PRD/F2 AC1, AC2, AC3, AC4, AC9]`
-     - [ ] Manual commands wait instead of failing `[ref: PRD/F2 AC2]`
-     - [ ] Unload stops clean-up and runs no waiting job `[ref: PRD/F2 AC8]`
+     - [x] Backup, clean-up and repair never overlap on one device `[ref: PRD/F2 AC1, AC2, AC3, AC4, AC9]`
+     - [x] Manual commands wait instead of failing `[ref: PRD/F2 AC2]`
+     - [x] Unload stops clean-up and runs no waiting job `[ref: PRD/F2 AC8]`
 
-- [ ] **T3.2 Phase validation** `[activity: validate]`
+- [x] **T3.2 Phase validation** `[activity: validate]`
 
   - `npm test`, `npm run typecheck`, `npm run lint`, `npm run build` green.

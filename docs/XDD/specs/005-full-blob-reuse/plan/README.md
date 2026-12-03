@@ -150,7 +150,7 @@ Each phase is defined in a separate file. Tasks follow red-green-refactor: **Pri
 
 - [x] [Phase 1: Building blocks](phase-1.md)
 - [x] [Phase 2: Abortable clean-up, blob inventory and backup reuse](phase-2.md)
-- [ ] [Phase 3: Job queue wiring](phase-3.md)
+- [x] [Phase 3: Job queue wiring](phase-3.md)
 - [ ] [Phase 4: Docs, integration tests and release check](phase-4.md)
 
 ---
