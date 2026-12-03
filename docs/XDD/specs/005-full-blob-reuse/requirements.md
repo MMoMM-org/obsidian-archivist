@@ -1,6 +1,6 @@
 ---
 title: "Full backups reuse content already on Dropbox"
-status: draft
+status: complete
 version: "1.0"
 ---
 
@@ -138,34 +138,38 @@ A user who never changed the chain limit gets the new, lower default. A user who
   - [ ] Given a backup is running on this device, When the user runs **Run retention now** or **GC orphan content**, Then the command waits for the backup to end and then runs, without an error
   - [ ] Given retention or clean-up is running on this device, When a backup becomes due or is started by the user, Then the backup starts after the clean-up has finished
   - [ ] Given a FULL longer than 5 minutes that uploaded content early in the run, When it is recorded, Then that content still exists on Dropbox
-  - [ ] Given reused content disappears from Dropbox after the FULL decided to reuse it and before the FULL is recorded, When the FULL is about to be recorded, Then it uploads that content again first and the recorded FULL refers only to existing content
+  - [ ] Given content the backup refers to (reused, or uploaded earlier in the same run) disappears from Dropbox before the backup is recorded, When the backup is about to be recorded, Then it uploads that content again first and the recorded backup refers only to existing content
   - [ ] Given the re-check before recording fails (Dropbox error), When the FULL is about to be recorded, Then the backup fails with a retryable error and no FULL is recorded
+  - [ ] Given another device's clean-up is running on the same Dropbox folder, When a backup is about to be recorded, Then the backup is not recorded and is retried later like any retryable failure
+  - [ ] Given retention or clean-up is running, When the plugin is unloaded (update, disable, reload), Then it stops before its next deletion
+  - [ ] Given **Repair backup index** is run while a backup is in progress, When both finish, Then the rebuilt index contains the backup's snapshot (the repair waits for the backup)
 
 #### Feature 3: An incremental backup reuses stored content too
 - **User Story:** As a vault owner, I want renamed, copied or reverted files not to be uploaded again, so that incremental backups after a reorganisation stay quick.
 - **Acceptance Criteria:**
-  - [ ] Given a file is renamed and its content is stored for a retained backup, When the next INC runs, Then the INC records the rename and uploads no content for it
+  - [ ] Given a new file whose content equals content stored for a retained backup (a copy, or a rename combined with a copy), When the next INC runs, Then the INC records the file and uploads no content for it
   - [ ] Given a file is reverted to content that a retained backup refers to, When the next INC runs, Then the INC uploads no content for it
   - [ ] Given a changed file with content that is new, When the next INC runs, Then the INC uploads that content as today
-  - [ ] Given reused content disappears before the INC is recorded, When the INC is about to be recorded, Then it uploads that content again first (same guarantee as Feature 2)
+  - [ ] Given content the INC refers to disappears before the INC is recorded, When the INC is about to be recorded, Then it uploads that content again first (same guarantee as Feature 2)
 
 ### Should Have Features
 
 #### Feature 4: Lower chain-limit default
 - **User Story:** As a vault owner, I want the automatic full backup to come sooner by default now that it is cheap, so that restores read fewer links.
 - **Acceptance Criteria:**
-  - [ ] Given a new installation, When the settings are created, Then the chain limit has the new default (value decided in the SDD from the measured FULL cost; allowed range stays 50–500 unless the SDD justifies a change)
+  - [ ] Given a new installation, When the settings are created, Then the chain limit has the new default (150, SDD ADR-6; allowed range stays 50–500)
   - [ ] Given an existing installation whose stored chain limit equals the old default of 200, When the plugin updates, Then the chain limit becomes the new default
   - [ ] Given an existing installation whose stored chain limit is any other valid value, When the plugin updates, Then the value is kept
-  - [ ] Given the settings tab, When the user reads the chain-limit description, Then it no longer describes full backups as uploading the whole vault
+  - [ ] Given the settings tab, When the user reads the chain-limit description, Then it does not describe full backups as uploading the whole vault (the existing text already meets this; it is pinned by a test)
 
 #### Feature 5: Diagnostic log shows upload versus reuse
 - **User Story:** As a maintainer, I want the diagnostic log to show how much of a backup was uploaded and how much was reused, so that I can tell whether a slow backup was uploading, checking or waiting.
 - **Acceptance Criteria:**
   - [ ] Given Diagnostic logging is on, When a FULL or INC runs, Then the log shows the number of planned, reused and uploaded blobs, without paths or hashes
   - [ ] Given Diagnostic logging is on, When the stored-content check runs, Then the log shows its duration, the number of Dropbox requests and whether it fell back to uploading everything (with an error code only)
-  - [ ] Given Diagnostic logging is on, When the re-check before recording runs, Then the log shows how many reused blobs were checked and how many had to be uploaded again
+  - [ ] Given Diagnostic logging is on, When the re-check before recording runs, Then the log shows how many blobs were checked, how many had to be uploaded again and whether another device's clean-up was running
   - [ ] Given Diagnostic logging is on, When a backup or clean-up waits for the other, Then the log shows which job waited and for how long
+  - [ ] Given a job waited 10 minutes or longer, When it starts, Then the wait is logged at default level with job kind and duration only
   - [ ] Given Diagnostic logging is off, When any of the above happens, Then none of these lines appears, and a fallback or re-upload is visible at most as a code without paths
 
 #### Feature 6: The design record states the real guarantee
@@ -179,7 +183,7 @@ A user who never changed the chain limit gets the new, lower default. A user who
 
 ### Won't Have (This Phase)
 
-- A lock on Dropbox that stops clean-up on **another** device while this device backs up. The re-check before recording covers that case for content correctness; a shared lock is a separate design.
+- A lock on Dropbox that stops clean-up on **another** device from starting while this device backs up. The re-check refuses to record while another device's clean-up is running; a clean-up that starts after the re-check remains a residual risk (see Risks).
 - Checking each blob individually on Dropbox (too many requests) or relying on the upload itself to report existing content (saves no upload traffic).
 - Changes to how content is laid out on Dropbox, to retention tiers, or to what clean-up deletes.
 - Reusing content across different vaults or Dropbox folders.
@@ -199,17 +203,18 @@ A user who never changed the chain limit gets the new, lower default. A user who
 5. System records the backup, then lets waiting clean-up run.
 
 **Business Rules:**
-- Rule 1: On one device, a backup and clean-up (retention, the clean-up it triggers, and the two manual clean-up commands) never run at the same time. Whichever starts second waits.
+- Rule 1: On one device, a backup, clean-up (retention, the clean-up it triggers, the two manual clean-up commands) and the manual index repair never run at the same time. Whichever starts second waits.
 - Rule 2: Waiting never turns into an error or a lost job: a waiting clean-up or backup runs once the other has ended, whether it succeeded or failed.
 - Rule 3: Content counts as reusable only if a retained backup refers to it and Dropbox holds it at the time of the check.
-- Rule 4: Before a backup that reused content is recorded, every reused blob is checked again; any missing blob is uploaded before recording.
+- Rule 4: Before a backup is recorded, the content it refers to is checked again against Dropbox; any missing blob is uploaded before recording. A backup is not recorded while another device's clean-up is running.
 - Rule 5: If the re-check cannot be done, the backup is not recorded and is retried like any other retryable failure.
 
 **Edge Cases:**
 - Clean-up becomes due while a long FULL runs → Expected: it waits; the FULL is recorded first.
 - The user runs **GC orphan content** during a backup → Expected: the command waits and then runs; no error notice.
 - The plugin is unloaded while clean-up waits → Expected: the waiting job does not run; it becomes due again at the next start.
-- Another device's clean-up deletes reused content during this device's FULL → Expected: the re-check finds it missing and uploads it.
+- The plugin is unloaded while clean-up runs → Expected: clean-up stops before its next deletion.
+- Another device's clean-up deletes reused content during this device's FULL → Expected: the re-check finds it missing and uploads it; if that clean-up is still running, the backup is retried later.
 - Another device's clean-up deletes reused content after this FULL was recorded → Expected: out of scope (Won't Have: no cross-device lock); the same is true today for every backup.
 - A backup fails mid-run → Expected: waiting clean-up runs afterwards as normal.
 
@@ -230,8 +235,8 @@ All tracking is local diagnostic logging (no telemetry), visible only with Diagn
 |-------|------------|---------|
 | Stored-content check done | duration, Dropbox requests, referenced count, present count, fallback code (if any) | Speed and request-budget KPIs; detect fallbacks |
 | Backup blobs planned | backup kind, planned, reused, to upload | Speed KPI; show how much a FULL/INC reused |
-| Re-check before recording | reused checked, missing, re-uploaded, duration | Quality KPI; detect cross-device deletions |
-| Job waited for another job | waiting job (backup / retention / clean-up / manual command), waited duration | Verify the no-overlap rule; explain delays |
+| Re-check before recording | checked, missing (= re-uploaded), foreign clean-up running, duration | Quality KPI; detect cross-device deletions |
+| Job waited for another job | waiting job (backup / retention / clean-up / manual command / repair), waited duration; default level from 10 minutes | Verify the no-overlap rule; explain delays |
 | Full backup done (existing, spec 004) | add uploaded and reused counts | Compare FULL cost before and after |
 
 ---
@@ -254,7 +259,7 @@ All tracking is local diagnostic logging (no telemetry), visible only with Diagn
 
 | Risk | Impact | Likelihood | Mitigation |
 |------|--------|------------|------------|
-| A reused blob is deleted between the re-check and recording (another device) | High | Low | Re-check runs immediately before recording; window is seconds. Documented as residual risk; a shared lock is out of scope |
+| Another device starts clean-up after this device's re-check and deletes content before or after recording | High | Low | The re-check refuses to record while another device's clean-up runs; a clean-up starting later can only delete content that its own index read shows as unreferenced. Documented residual risk; a shared lock is out of scope |
 | Serialising clean-up behind backups delays retention for a long time on busy vaults | Low | Medium | Backups become short with this spec; clean-up only needs to run once a day |
 | The stored-content check itself is slow on very large vaults | Medium | Low | Listing cost grows ~1 request per 2,000 blobs; fallback is today's behaviour; duration logged |
 | A deadlock between a waiting clean-up and a waiting backup | High | Low | One ordered queue on the device; covered by acceptance criteria and tests |
@@ -264,7 +269,7 @@ All tracking is local diagnostic logging (no telemetry), visible only with Diagn
 
 - [x] Source of "already stored" — snapshot index ∩ Dropbox listing (decided 2026-12-03, README)
 - [x] Race guard — no-overlap on one device + re-check before recording (decided 2026-12-03, README)
-- [ ] New chain-limit default value — decided in the SDD from the measured cost of the stored-content check and typical FULL sizes
+- [x] New chain-limit default value — 150 (SDD ADR-6, decided 2026-12-03)
 
 ---
 

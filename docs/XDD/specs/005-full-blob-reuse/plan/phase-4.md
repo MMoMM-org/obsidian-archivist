@@ -20,7 +20,7 @@ phase: 4
 - `tests/integration/_harness.ts`, `tests/integration/gc-orphans.test.ts`, `tests/integration/chain-limit.test.ts`, `tests/integration/rename-history.test.ts`
 
 **Key Decisions**:
-- All PRD ACs are covered by unit tests in Phases 1–3; this phase proves the end-to-end path and documents the user-visible and diagnostic changes.
+- All PRD ACs except F1 AC6 (covered here) have unit tests in Phases 1–3; this phase proves the end-to-end path and documents the user-visible and diagnostic changes.
 
 **Dependencies**:
 - Phases 1–3 complete.
@@ -49,8 +49,11 @@ Proves blob reuse end to end and documents the new default, log lines and guaran
      - FULL with an index entry whose blob was deleted on the fake Dropbox → that blob is uploaded `[PRD F1 AC3]`
      - retention due right after a backup while the next (long, slowed) FULL is already queued: no GC sweep runs on the device until the FULL is committed; every hash in the committed manifest exists afterwards `[PRD F2 AC1, AC4]`
      - "another device" deletes a reused blob between plan and commit (fake Dropbox hook) → re-check uploads it; committed snapshot restorable `[PRD F2 AC5]`
+     - a fresh foreign `gc_lock` at commit time → no snapshot recorded, retryable failure; after the lock is gone the next run commits `[PRD F2 AC7]`
+     - "Repair backup index" started during a backup → runs after it; the rebuilt index contains the backup's row `[PRD F2 AC9]`
+     - unload during a GC sweep → no further delete after the abort; a queued backup does not run `[PRD F2 AC8]`
      - corrupt snapshot index → FULL falls back to uploading everything and succeeds `[PRD F1 AC5]`
-     - INC after renaming a folder of files uploads no content `[PRD F3 AC1]`
+     - INC after copying files with existing content uploads no content `[PRD F3 AC1]`
      - request count: FULL on an unchanged vault issues listing/index requests only (no blob uploads)
   3. Implement: test file (and harness helpers if needed)
   4. Validate: `npm test` green
@@ -61,5 +64,5 @@ Proves blob reuse end to end and documents the new default, log lines and guaran
 - [ ] **T4.3 Final validation** `[activity: validate]`
 
   - `npm run build`, `npm run lint`, `npm test` green (CI is authoritative).
-  - Optional manual check in the dev test vault with Diagnostic logging on: a forced full backup shows `blob_inventory_built`, `backup_blobs_planned` with `upload` ≈ 0, `blob_recheck_done`; running "GC orphan content" during a backup shows `job_waited`. Not a perf test — no timing claims; the Privat-Test KPI (< 5 min) is measured by the user after release.
+  - Optional manual check in the dev test vault with Diagnostic logging on: a forced full backup shows `blob_inventory_built`, `backup_blobs_planned` with `upload` ≈ 0, `blob_recheck_done`; running "GC orphan content" during a backup shows `job_waited`; reloading the plugin during GC stops it. Not a perf test — no timing claims; the Privat-Test KPI (< 5 min) is measured by the user after release.
   - Spec README: phase checkboxes updated; deviations recorded.

@@ -1,6 +1,6 @@
 ---
 title: "Full backups reuse content already on Dropbox"
-status: draft
+status: complete
 version: "1.0"
 ---
 
@@ -115,7 +115,7 @@ CON-6 **Spec 004 stays authoritative** for when a FULL runs, FULL reasons, chain
 ```yaml
 - file: src/services/BackupService.ts
   relevance: CRITICAL
-  why: "executeFull (:444-560) pre-uploads collectNewBlobs (:997); commitSnapshot (:839-891) uploads INC blobs at step 1 for all fileBytes; uploadBlobs/uploadBlob (:1010-1031)"
+  why: "executeFull (:444-560) pre-uploads at :481-500 (collectNewBlobs defined :997); INC progress total :799; commitSnapshot (:839-891) uploads INC blobs at step 1 for all fileBytes; uploadBlobs/uploadBlob (:1010-1031)"
 - file: src/services/GCService.ts
   relevance: HIGH
   why: "buildReferencedSet (:238-255) and content listing (:198-218) are the two halves of the inventory; age gate; gc_lock"
@@ -124,10 +124,16 @@ CON-6 **Spec 004 stays authoritative** for when a FULL runs, FULL reasons, chain
   why: "Wiring: GC trigger (:504-510), MaintenanceScheduler runRetention (:532-542), BACKUP_RUNNING handler (:737-800), scheduleRetentionIfDue before fsm.onBackupSuccess (:777-778)"
 - file: src/services/MaintenanceScheduler.ts
   relevance: MEDIUM
-  why: "runJob posted un-awaited (:59-65); abort on unload"
+  why: "runJob posted un-awaited (:59-65); saves last_retention_at from an index loaded before the job (:84-91); abort on unload"
+- file: src/services/RetentionService.ts, src/services/RepairService.ts
+  relevance: MEDIUM
+  why: "prune loop (deletes) needs an abort check; rebuildSnapshotIndex (:85-107) rewrites the index and must be queued"
+- file: src/main.ts LazyDropboxProxy (:84-129)
+  relevance: HIGH
+  why: "services get the proxy cast to DropboxClient; every new DropboxClient method needs a forwarder (as downloadJsonMeasured)"
 - file: src/ui/Commands.ts
   relevance: MEDIUM
-  why: "runGcOrphanContent (:195-225) and Run retention now (:288-325) — manual entry points"
+  why: "RepairCommandsDeps (:130-135), Repair backup index (:159-162), runGcOrphanContent (:195-225), RetentionCommandsDeps (:234-239), Run retention now (:288-325) — manual entry points"
 - file: src/services/SnapshotIndexStore.ts
   relevance: MEDIUM
   why: "read() downloads the ~3 MB index on every call (no cache)"
@@ -136,7 +142,7 @@ CON-6 **Spec 004 stays authoritative** for when a FULL runs, FULL reasons, chain
   why: "listFolder pagination (:491-511), ListFolderEntry (:137-144), PATH_NOT_FOUND mapping (:325), downloadJsonMeasured pattern (spec 004)"
 - file: src/model/Settings.ts
   relevance: MEDIUM
-  why: "CHAIN_LIMIT_DEFAULT (:15), SETTINGS_MIGRATIONS (:87-124), schema version union (:7-8)"
+  why: "CHAIN_LIMIT_DEFAULT (:15), SETTINGS_MIGRATIONS (:90-124), schema version union (:7-8)"
 ```
 
 #### External APIs (if applicable)
@@ -151,8 +157,8 @@ CON-6 **Spec 004 stays authoritative** for when a FULL runs, FULL reasons, chain
 ### Implementation Boundaries
 
 - **Must Preserve:** backup format (CON-1); commit order steps 2–7; ROB-001 double conflict check; spec 004 FULL decision and reasons; GC's index-first/list-second order and age gate; restore and startup recovery (they never read `content/` listings).
-- **Can Modify:** FULL step-1 upload set; INC step-1 upload set; `commitSnapshot` gains a pre-manifest re-check; GC reuses extracted helpers; main.ts wiring of backup/retention/GC; Commands deps; settings schema 1.3 and `CHAIN_LIMIT_DEFAULT`.
-- **Must Not Touch:** retention tier logic and what retention keeps; what GC deletes; `gc_lock` format; RestoreService; StartupRecovery; snapshot index schema.
+- **Can Modify:** FULL step-1 upload set; INC step-1 upload set; `commitSnapshot` gains a re-check between step 1 and step 2; GC reuses the extracted index helper and exposes its lock freshness check; GC and retention accept an abort signal; MaintenanceScheduler runs its whole job (incl. saving `last_retention_at`) through an injected exclusive runner; main.ts wiring of backup/retention/GC/repair; Commands deps; `LazyDropboxProxy`; settings schema 1.3 and `CHAIN_LIMIT_DEFAULT`.
+- **Must Not Touch:** retention tier logic and what retention keeps; what GC deletes (incl. non-hash files in `content/`) and GC's failure on a missing `content/` folder; `gc_lock` format and staleness rule; RestoreService; StartupRecovery; snapshot index schema.
 
 ### External Interfaces
 
@@ -163,10 +169,11 @@ graph TB
     Timer[Scheduler FSM / Backup-now commands] -->|backup job| JQ[JobQueue]
     Maint[MaintenanceScheduler] -->|retention job| JQ
     Ret[RetentionService] -->|gc trigger| JQ
-    Cmd[Run retention now / GC orphan content] -->|manual jobs| JQ
+    Cmd[Run retention now / GC orphan content / Repair backup index] -->|manual jobs| JQ
     JQ --> BS[BackupService]
     JQ --> RS[RetentionService.runIfDue / runNow]
     JQ --> GC[GCService.sweep]
+    JQ --> RP[RepairService.rebuildSnapshotIndex]
     BS --> BI[BlobInventory]
     GC --> BH[blobInventory helpers]
     BI --> BH
@@ -189,6 +196,9 @@ inbound:
   - name: "GC (after retention, manual)"
     type: Internal
     format: jobQueue.run('gc' | 'gc_manual', …)
+  - name: "Repair backup index (manual)"
+    type: Internal
+    format: jobQueue.run('repair', …)
 
 # Outbound Interfaces (what this system calls)
 outbound:
@@ -233,7 +243,7 @@ Build:   npm run build       # tsc check + esbuild
 - **Architecture pattern:** a content-addressed reuse filter in front of the existing upload step, plus device-local mutual exclusion of the jobs that write or delete on Dropbox. No change to the storage format or the commit protocol order.
 - **Reuse rule:** a blob is reused iff a retained snapshot references it (snapshot index) **and** it is present in the `content/` listing (README decision; ADR-1).
 - **Inventory:** the set "referenced ∩ stored" lives in an in-memory cache (`BlobInventory`): refreshed at every FULL, built lazily for the first INC after start, extended by every local commit, invalidated after every local retention or GC job (ADR-2).
-- **Safety:** backup, retention and GC run one at a time on the device through a FIFO `JobQueue` (ADR-3). Right before a snapshot that reused blobs is written, the reused hashes are re-checked against a fresh `content/` listing; missing ones are uploaded first (ADR-4).
+- **Safety:** backup, retention, GC and the manual index repair run one at a time on the device through a FIFO `JobQueue` (ADR-3); running GC/retention stop at unload (ADR-10). Between step 1 and step 2 of the commit, every hash the snapshot refers to is re-checked against a fresh `content/` listing, missing ones are uploaded, and the commit is refused while another device's GC holds a fresh `gc_lock` (ADR-4).
 - **Justification:** removes ~all upload work from a FULL on an already-backed-up vault (~6k uploads → ~10–20 list requests on Privat-Test), closes the existing long-FULL race, and keeps every recovery path unchanged because blobs are found only by hash.
 
 ## Building Block View
@@ -255,13 +265,15 @@ graph LR
 
 | Component | Single responsibility | PRD owner of |
 |---|---|---|
-| `JobQueue` (new) | Runs backup / retention / GC jobs one at a time on this device, FIFO, logs waits | F2 rules 1–2, F5 wait lines |
+| `JobQueue` (new) | Runs backup / retention / GC / repair jobs one at a time on this device, FIFO, logs waits, aborts the running job at close | F2 rules 1–2, F2 AC8, F5 wait lines |
 | `BlobInventory` (new) | Knows which blob hashes are reusable (referenced ∩ stored); plans uploads; re-checks reused hashes | F1 reuse decision, F2 rule 3–5, F3 reuse, F5 inventory/recheck lines |
-| blob-inventory helpers (new, same file, exported) | Pure: union of index `blob_hashes`; list `content/` and parse hash names | shared by BlobInventory and GC (no duplicate logic) |
+| blob-inventory helpers (new, same file, exported) | `referencedHashes` (pure, shared with GC); `listStoredBlobs` (inventory only: 64-hex names, missing folder = empty); `planUploads` (pure) | one definition of "referenced" |
 | `BackupService` (modified) | Builds candidate sets, uploads `toUpload`, calls re-check inside `commitSnapshot`, reports counts | F1/F3 integration, F5 planned line, Could-have progress |
-| `GCService` (modified) | Unchanged behaviour; uses the shared helpers | — |
+| `GCService` (modified) | Unchanged deletions; uses `referencedHashes`; exports `readGcLockState`; `sweep(signal?)` stops before the next delete when aborted | F2 AC7 (lock state), F2 AC8 |
+| `RetentionService` (modified) | `runIfDue/runNow(…, signal?)` stops before the next snapshot delete when aborted | F2 AC8 |
+| `MaintenanceScheduler` (modified) | Runs retention **and** the `last_retention_at` save inside one injected exclusive runner, reloading the local index right before saving | F2 rule 1 (no stale LocalIndex overwrite) |
 | `Settings` (modified) | Default 150, schema 1.3 migration 200 → 150 | F4 |
-| main.ts / Commands (modified) | Route the five entry points through `JobQueue`; invalidate inventory after retention/GC | F2 rule 1 wiring |
+| main.ts / Commands (modified) | Route the six entry points through `JobQueue`; invalidate inventory inside retention/GC jobs; `listFolderMeasured` forwarder in `LazyDropboxProxy`; backup handler ignores `JOB_QUEUE_CLOSED` | F2 rule 1 wiring, F2 AC9 |
 | spec 001 `solution.md` (doc) | ADR-5 text and crash matrix note | F6 |
 
 ### Directory Map
@@ -273,14 +285,16 @@ graph LR
 │   │   ├── JobQueue.ts            # NEW: FIFO device-local job serialiser
 │   │   ├── BlobInventory.ts       # NEW: reuse inventory + pure helpers (referencedHashes, listStoredBlobs, planUploads)
 │   │   ├── BackupService.ts       # MODIFY: FULL/INC use inventory plan; commitSnapshot re-check; counts
-│   │   └── GCService.ts           # MODIFY: use shared helpers (no behaviour change)
+│   │   ├── GCService.ts           # MODIFY: referencedHashes, readGcLockState export, abortable sweep
+│   │   ├── RetentionService.ts    # MODIFY: abortable prune loop
+│   │   └── MaintenanceScheduler.ts # MODIFY: whole job (retention + save) via injected exclusive runner
 │   ├── infra/
 │   │   └── DropboxClient.ts       # MODIFY: listFolderMeasured (entries + request count)
 │   ├── model/
 │   │   └── Settings.ts            # MODIFY: CHAIN_LIMIT_DEFAULT 150, schema 1.3 migration
 │   ├── ui/
-│   │   └── Commands.ts            # MODIFY: RepairCommandsDeps gains jobQueue; two commands run through it
-│   └── main.ts                    # MODIFY: construct JobQueue + BlobInventory; wrap backup/retention/gc
+│   │   └── Commands.ts            # MODIFY: repair + retention deps gain jobQueue; three commands run through it
+│   └── main.ts                    # MODIFY: construct JobQueue + BlobInventory; wrap backup/retention/gc/repair; proxy forwarder
 ├── tests/
 │   ├── services/job-queue.test.ts          # NEW
 │   ├── services/blob-inventory.test.ts     # NEW
@@ -319,21 +333,25 @@ Local settings (data.json):
 
 ```yaml
 # src/services/JobQueue.ts
-JobKind: 'backup' | 'retention' | 'retention_manual' | 'gc' | 'gc_manual'
+JobKind: 'backup' | 'retention' | 'retention_manual' | 'gc' | 'gc_manual' | 'repair'
 class JobQueue:
   constructor(deps: { logger: Logger; now?: () => number })
-  run<T>(kind: JobKind, job: () => Promise<T>): Promise<T>
+  run<T>(kind: JobKind, job: (signal: AbortSignal) => Promise<T>): Promise<T>
     # Starts job after every earlier job has settled (FIFO). Resolves/rejects with the job's result.
     # A failure of an earlier job never blocks or fails a later one.
-    # If the job waited, logs debug job_waited { job: kind, behind: <kind of job it waited for>, ms }.
+    # If the job waited, logs job_waited { job: kind, behind: <kind of job it waited for>, ms } —
+    # debug below 10 min, info from 10 min (WAIT_INFO_THRESHOLD_MS = 600_000).
   close(): void
-    # Called from onunload. Jobs not yet started settle with JobQueueClosedError (code JOB_QUEUE_CLOSED)
-    # without running; callers that fire-and-forget swallow it silently (no notice, debug log only).
+    # Called from onunload. Aborts the running job's signal; jobs not yet started settle with
+    # JobQueueClosedError (code JOB_QUEUE_CLOSED) without running. Every caller ignores that error
+    # silently (debug log only) — including the BACKUP_RUNNING handler, which must not book a failure.
   Rule: a job must never await jobQueue.run(...) (would deadlock). Fire-and-forget enqueue from inside a job is allowed.
+  No timeout: a waiting job waits until the running one settles (aborting a deletion run midway is worse); long waits are visible at info level.
 
 # src/services/BlobInventory.ts — pure helpers
 referencedHashes(index: SnapshotIndex): Set<string>          # moved from GCService.buildReferencedSet
 listStoredBlobs(dropbox, contentFolder): Promise<{ blobs: StoredBlob[]; requests: number }>
+  # inventory only (GC keeps its own listing, filters and missing-folder error):
   # recursive listFolderMeasured; keeps entries with tag 'file' and a 64-hex name; PATH_NOT_FOUND → { blobs: [], requests: 1 }
 StoredBlob: { hash: string; path: string; server_modified?: string }
 planUploads(candidates: ReadonlySet<string>, reusable: ReadonlySet<string>): { toUpload: Set<string>; reused: Set<string> }
@@ -344,8 +362,11 @@ class BlobInventory:
   plan(kind: 'full' | 'inc', candidates: ReadonlySet<string>): Promise<UploadPlan>
     # FULL: always refreshes (index read + listing). INC: uses the cache; builds it if absent.
     # On any error building the inventory: logs, returns { toUpload: candidates, reused: ∅, fallback: true }.
-  recheck(reused: ReadonlySet<string>): Promise<Set<string>>   # returns hashes that are now missing
-    # Fresh listing; replaces the cached stored set. Errors propagate (caller aborts before step 3).
+  recheck(hashes: ReadonlySet<string>): Promise<Set<string>>   # returns hashes that are now missing
+    # 1. readGcLockState(vault root): a fresh gc_lock (≤ 65 min, GC's own staleness rule) → throw
+    #    GcInProgressError (ArchivistError, code GC_IN_PROGRESS, retryable). Our own device cannot hold
+    #    one here (JobQueue), so a fresh lock is another device's sweep.
+    # 2. Fresh listing; replaces the cached stored set. Errors propagate (caller aborts before step 2).
   recordCommitted(hashes: Iterable<string>): void             # adds to referenced and stored after step 4
   invalidate(): void                                         # drops the cache
 UploadPlan: { toUpload: Set<string>; reused: Set<string>; fallback: boolean }
@@ -353,10 +374,23 @@ UploadPlan: { toUpload: Set<string>; reused: Set<string>; fallback: boolean }
 # src/infra/DropboxClient.ts
 listFolderMeasured(path, opts?: { recursive?: boolean }): Promise<{ entries: ListFolderEntry[]; requests: number }>
 listFolder(path, opts) keeps its signature and delegates (returns .entries)
+# src/main.ts LazyDropboxProxy: forwarder for listFolderMeasured (services receive the proxy cast to DropboxClient)
+
+# src/services/GCService.ts
+export readGcLockState(dropbox, vaultPrefix, now: Date): Promise<'none' | 'fresh' | 'stale'>   # extracted from checkExistingLock
+sweep(signal?: AbortSignal): Promise<GCResult>   # checks signal before each delete; aborted → state 'aborted', lock removed in finally
+GC keeps: its own listFolder call, tag filter, missing-folder error, age gate, delete set (no behaviour change)
+
+# src/services/RetentionService.ts
+runIfDue(now?, signal?) / runNow(now?, signal?)  # checks signal before each snapshot delete; aborted → stops, does not trigger GC
+
+# src/services/MaintenanceScheduler.ts
+deps.runExclusive?: <T>(job: (signal: AbortSignal) => Promise<T>) => Promise<T>
+runJob: runExclusive(async (signal) => { await runRetention(signal); const fresh = await loadIndex(); await saveIndex({ ...fresh, last_retention_at }) })
 
 # src/services/BackupService.ts
 deps.blobInventory?: BlobInventory      # optional: absent → today's behaviour (tests, safety)
-commitSnapshot args gain: reusedHashes: ReadonlySet<string>
+commitSnapshot args gain: reusedHashes: ReadonlySet<string>; runStartedAtMs: number (for the re-check trigger)
 ```
 
 #### Application Data Models
@@ -382,12 +416,13 @@ ENTITY: InventoryCache (in-memory, BlobInventory private state)
 # Inter-Component Communication
 - from: main.ts BACKUP_RUNNING handler
   to: JobQueue → runBackupWithCache(startBackupRun)
-- from: MaintenanceScheduler.runRetention (dep in main.ts)
-  to: JobQueue.run('retention', retentionService.runIfDue) then blobInventory.invalidate()
+- from: MaintenanceScheduler (deps.runExclusive in main.ts)
+  to: JobQueue.run('retention', job) — job = retention + LocalIndex save; blobInventory.invalidate() in the job's finally
 - from: RetentionService.triggerGcSweep (dep in main.ts)
-  to: void JobQueue.run('gc', gcService.sweep) then invalidate()   # fire-and-forget, never awaited
-- from: Commands runGcOrphanContent / Run retention now
-  to: deps.jobQueue.run('gc_manual' | 'retention_manual', …) then invalidate()
+  to: void JobQueue.run('gc', (s) => gcService.sweep(s)) — invalidate() in finally; fire-and-forget, never awaited
+- from: Commands runGcOrphanContent / Run retention now / Repair backup index
+  to: deps.jobQueue.run('gc_manual' | 'retention_manual' | 'repair', …) — invalidate() in finally for the first two
+- not queued: BackupService's in-run index self-heal (appendToIndexWithSelfHeal → rebuild) — it runs inside the backup job; queuing it would deadlock. "Clear GC lock" and the retention dry run (no deletes) stay unqueued.
 - from: BackupService
   to: BlobInventory.plan / recheck / recordCommitted
 
@@ -417,15 +452,17 @@ await this.uploadBlobs(toUpload, parallelism, onProgress);
 await this.commitSnapshot({ manifest, fileBytes: fileData, parallelism, queueCursorAdvanceTo, reusedHashes: plan.reused });
 ```
 
-#### Example: commitSnapshot re-check (between step 2 and step 3)
+#### Example: commitSnapshot re-check (between step 1 and step 2)
 
 ```typescript
 // Step 1 (INC only): candidates = hashes of manifest.files, not all of fileBytes (ADR-5)
-// Step 2: second verifyNoConflict (unchanged)
-if (reusedHashes.size > 0 && this.blobInventory) {
-  const missing = await this.blobInventory.recheck(reusedHashes);   // throws → no manifest written
+// Step 1b: re-check (ADR-4) — all hashes the snapshot refers to, not only the reused ones
+const needsRecheck = reusedHashes.size > 0 || this.now() - runStartedAtMs >= GC_AGE_GATE_MS;
+if (needsRecheck && this.blobInventory) {
+  const missing = await this.blobInventory.recheck(new Set(uniqueHashes(manifest)));  // throws → nothing committed
   if (missing.size > 0) await this.uploadBlobs(pick(fileBytes, missing), parallelism);
 }
+// Step 2: second verifyNoConflict (unchanged — still the last call before the manifest)
 // Step 3: manifest upload (unchanged) … Step 4: index append (unchanged)
 this.blobInventory?.recordCommitted(entry.blob_hashes);
 ```
@@ -439,7 +476,7 @@ Traced walkthrough (Privat-Test-like data, 10 files, FULL):
 | listing | {a,b,c,d,e,f,g,y} (h deleted by hand, y orphan) | stored |
 | reusable = referenced ∩ stored | {a,b,c,d,e,f,g} | |
 | planUploads | toUpload {h,i,j}, reused {a..g} | 3 uploads instead of 10; h re-uploaded (PRD F1 AC3), y not reused-relevant |
-| recheck before step 3 | listing now lacks c (another device's GC) | missing {c} → uploaded before manifest |
+| re-check before step 2 (all 10 hashes) | no fresh gc_lock; listing now lacks c (another device's GC finished) | missing {c} → uploaded, then step 2 and manifest |
 | commit | manifest lists 10 files; index entry blob_hashes {a..j} | every hash exists |
 
 #### Test Examples as Interface Documentation
@@ -479,12 +516,13 @@ sequenceDiagram
     BS->>BI: plan('full', candidates)
     BI->>DBX: snapshot_index.json, list content/ (≈1 + N/2000 requests)
     BI-->>BS: toUpload (new content), reused (rest)
-    BS->>DBX: upload toUpload
+    BS->>DBX: upload toUpload (step 1)
+    BS->>BI: recheck(all snapshot hashes)
+    BI->>DBX: gc_lock state, list content/
+    BI-->>BS: missing (usually ∅) or GC_IN_PROGRESS
+    BS->>DBX: upload missing
     BS->>DBX: verifyNoConflict (step 2)
-    BS->>BI: recheck(reused)
-    BI->>DBX: list content/
-    BI-->>BS: missing (usually ∅)
-    BS->>DBX: upload missing, manifest, index append, HEAD (steps 3–5)
+    BS->>DBX: manifest, index append, HEAD (steps 3–5)
     BS->>BI: recordCommitted(hashes)
     BS-->>JQ: done
     JQ->>JQ: next queued job (e.g. retention)
@@ -497,10 +535,11 @@ sequenceDiagram
 | Index missing / corrupt / download error while planning | `BlobInventory.plan` | Fallback: upload all candidates (today's behaviour); `info blob_inventory_unavailable { code }`; backup continues |
 | `content/` listing error while planning | `BlobInventory.plan` | Same fallback |
 | `content/` folder does not exist (fresh vault folder) | `listStoredBlobs` | Empty stored set → upload all; not an error |
-| Listing error during re-check | `commitSnapshot` | Error propagates before step 3 → run fails as a retryable Dropbox error (NetworkError/RateLimitError as mapped today); uploads become orphans, GC collects them (crash-matrix row "step 2 throws") |
+| Listing error during re-check | `commitSnapshot` | Error propagates before step 2 → run fails as a retryable Dropbox error (NetworkError/RateLimitError as mapped today); uploads become orphans, GC collects them (crash-matrix row "step 1 done, before step 2") |
+| Fresh foreign `gc_lock` during re-check | `BlobInventory.recheck` | `GcInProgressError` (code `GC_IN_PROGRESS`, retryable) before step 2; nothing committed; FSM retries on its normal back-off |
 | Upload of a missing blob fails during re-check | `commitSnapshot` | Same as any step-1 upload failure |
 | A queued job's predecessor fails | `JobQueue` | Next job still runs |
-| Plugin unload with queued jobs | `JobQueue.close` | Queued jobs do not run; retention becomes due again next start |
+| Plugin unload with queued or running jobs | `JobQueue.close` | Running GC/retention stop before their next delete (signal); queued jobs do not run and settle with `JOB_QUEUE_CLOSED`, which every caller ignores silently (the backup handler books no failure); retention becomes due again next start. A backup already running is not aborted (out of scope) |
 | Deadlock (job awaits a job) | design rule | Prevented by wiring: GC trigger is fire-and-forget; no service holds a JobQueue reference |
 
 ### Complex Logic (if applicable)
@@ -516,12 +555,17 @@ ALGORITHM: BlobInventory.plan(kind, candidates)
 2. reusable ← cache.referenced ∩ cache.stored
 3. RETURN planUploads(candidates, reusable) with fallback = false
 
-ALGORITHM: BlobInventory.recheck(reused)
-1. listing ← listStoredBlobs(content/)        # errors propagate
-2. cache.stored ← hashes(listing)  (if cache exists)
-3. missing ← reused \ cache.stored
-4. debug blob_recheck_done { checked: |reused|, missing: |missing|, list_requests, ms }
-5. RETURN missing
+ALGORITHM: BlobInventory.recheck(hashes)     # hashes = every hash the snapshot refers to
+1. IF readGcLockState(...) = 'fresh' → debug blob_recheck_done { …, foreign_gc_lock: true }; THROW GcInProgressError
+2. listing ← listStoredBlobs(content/)        # errors propagate
+3. cache.stored ← hashes(listing)  (if cache exists)
+4. missing ← hashes \ cache.stored
+5. debug blob_recheck_done { checked: |hashes|, missing: |missing|, foreign_gc_lock: false, list_requests, ms }
+6. RETURN missing
+
+TRIGGER (commitSnapshot): run the re-check when reused ≠ ∅ OR the run is older than GC's age gate (5 min).
+A short INC that reused nothing skips it: everything it refers to was either uploaded < 5 min ago
+(protected by GC's age gate) or was already referenced by the previous snapshot.
 ```
 
 ## Deployment View
@@ -570,8 +614,8 @@ Not applicable.
   - `blob_inventory_built { referenced, stored, reusable, list_requests, ms }`
   - `blob_inventory_unavailable { code }` — `info` (fallback is worth knowing at default level; code only)
   - `backup_blobs_planned { kind, planned, reused, upload }`
-  - `blob_recheck_done { checked, missing, list_requests, ms }`
-  - `job_waited { job, behind, ms }`
+  - `blob_recheck_done { checked, missing, foreign_gc_lock, list_requests, ms }` (missing = re-uploaded)
+  - `job_waited { job, behind, ms }` — `info` from 10 minutes of waiting
   - `full_committed` gains `reused_count`; `blob_count` now counts uploaded blobs
 - **Error codes:** errors from listing/index reach logs only via the Logger's `error` reduction (#180).
 - **Performance:** set intersections are O(n) over hashes; no extra vault reads.
@@ -592,15 +636,15 @@ Not applicable.
   - Trade-offs: a few MB of hashes in memory; first INC after start pays one build.
   - User confirmed: 2026-12-03
 
-- [x] ADR-3 `JobQueue` (FIFO, device-local) in its own module, wired in main.ts around: backup run, background retention, GC trigger, "Run retention now", "GC orphan content". Services stay unaware of it; a job never awaits another job; `close()` on unload drops queued jobs.
-  - Rationale: one place defines exclusivity; no nested locking inside services, so retention → GC cannot deadlock.
-  - Trade-offs: retention waits behind long backups and vice versa; the FSM shows "backing up" while a backup waits for running retention/GC.
+- [x] ADR-3 `JobQueue` (FIFO, device-local) in its own module, wired in main.ts around: backup run, background retention (incl. its `last_retention_at` save), GC trigger, "Run retention now", "GC orphan content", "Repair backup index". Services stay unaware of it; a job never awaits another job; inventory invalidation runs inside the retention/GC jobs; `close()` on unload aborts the running job and drops queued ones, which settle silently. No timeout; waits of ≥ 10 min are logged at info level.
+  - Rationale: one place defines exclusivity; no nested locking inside services, so retention → GC cannot deadlock. The index repair is queued because a rebuild overlapping a backup's index append can drop the new row (validation 2026-12-03).
+  - Trade-offs: retention waits behind long backups and vice versa; the FSM shows "backing up" while a backup waits; a hung GC blocks backups until it settles or the plugin reloads (visible at info level).
   - User confirmed: 2026-12-03
 
-- [x] ADR-4 Pre-commit re-check: after the second conflict check (step 2) and before the manifest upload (step 3), list `content/` again and upload any reused hash that is missing; a failure aborts the run before step 3.
-  - Rationale: covers deletions by another device's GC with a window of seconds; placing it after step 2 keeps ROB-001 and the crash matrix intact (a failure equals "step 2 throws").
-  - Trade-offs: a second listing per backup that reused anything (~5–15 requests on Privat-Test for a FULL; INCs reuse rarely).
-  - User confirmed: 2026-12-03 (batch)
+- [x] ADR-4 Pre-commit re-check between step 1 and step 2: refuse (retryable `GC_IN_PROGRESS`) while another device holds a fresh `gc_lock`; otherwise list `content/` and upload every hash of the snapshot (reused or uploaded this run) that is missing. Runs when anything was reused or the run is older than GC's 5-minute age gate.
+  - Rationale: covers blobs this run uploaded early as well as reused ones (a long or fallback FULL is exposed too); keeping the second conflict check as the last call before the manifest preserves ROB-001; a failure equals the crash-matrix row "step 1 done, before step 2". A running foreign sweep is the real cross-device window, so the lock check closes it; a foreign sweep that starts after the re-check and before our index append remains a documented residual risk.
+  - Trade-offs: one vault-root listing plus a `content/` listing per FULL (~5–15 requests on Privat-Test); short INCs without reuse skip it.
+  - User confirmed: 2026-12-03 (batch); revised after validation 2026-12-03 (scope, position, gc_lock — user confirmed)
 
 - [x] ADR-5 INC upload candidates are the hashes of `manifest.files` (changed/new paths), not every file read from the queue; the inventory then filters them.
   - Rationale: today a formatter-only save of an unchanged file re-uploads its blob whenever another file changed in the same INC; this costs nothing to fix and is the base for PRD F3.
@@ -617,9 +661,9 @@ Not applicable.
   - Trade-offs: a broken index silently keeps FULLs slow (visible as an info line).
   - User confirmed: 2026-12-03 (batch)
 
-- [x] ADR-8 Diagnostics: `listFolderMeasured` returns the request count; the five new debug lines and the `full_committed` extension listed under System-Wide Patterns; progress total = uploaded blobs (PRD Could-have, included because it is a one-line change).
+- [x] ADR-8 Diagnostics: `listFolderMeasured` returns the request count (forwarded by `LazyDropboxProxy`); four new debug lines, one info line (`blob_inventory_unavailable`), `job_waited` at info from 10 min, and the `full_committed` extension listed under System-Wide Patterns; progress total = uploaded blobs (PRD Could-have, included because it is a one-line change).
   - Rationale: PRD F5 tracking table; mirrors spec 004's measured-download approach.
-  - Trade-offs: `blob_count` in `full_committed` changes meaning (documented in troubleshooting.md).
+  - Trade-offs: `blob_count` in `full_committed` changes meaning (documented in troubleshooting.md). INC progress total becomes the number of blobs actually uploaded too.
   - User confirmed: 2026-12-03 (batch)
 
 - [x] ADR-9 Spec 001 is corrected: ADR-5 states that protection against GC comes from the device-local JobQueue plus the pre-commit re-check (link to spec 005), and the crash matrix notes that a FULL's step 1 uploads only blobs not already reusable.
@@ -627,10 +671,15 @@ Not applicable.
   - Trade-offs: none.
   - User confirmed: 2026-12-03 (batch)
 
+- [x] ADR-10 GC and retention are abortable: `sweep(signal)` and `runIfDue/runNow(…, signal)` check the signal before each delete; `JobQueue.close()` aborts the running job on unload.
+  - Rationale: without it a GC running at plugin reload keeps deleting while the new instance already backs up, breaking the device-local guarantee (validation 2026-12-03).
+  - Trade-offs: small changes to GCService/RetentionService loops; an aborted GC leaves orphans for the next sweep (harmless). A backup running at unload is not aborted (unchanged).
+  - User confirmed: 2026-12-03
+
 ## Quality Requirements
 
 - **Performance:** On a vault with N stored blobs, building the inventory costs 1 index download + ⌈N/2000⌉ + 1 list requests; the re-check costs ⌈N/2000⌉ + 1. On Privat-Test (~6k blobs) a FULL with ≤ 5 % new content completes in < 5 min (PRD KPI). INCs without reuse issue zero extra requests once the cache is built.
-- **Reliability:** No committed snapshot references a hash that was absent from the re-check listing. Backup, retention and GC never overlap on one device (verified by tests on the JobQueue and by an integration test that triggers retention during a FULL).
+- **Reliability:** No committed snapshot references a hash that was absent from the re-check listing; no snapshot is committed while a foreign `gc_lock` is fresh. Backup, retention, GC and the index repair never overlap on one device, also across a plugin reload (verified by JobQueue tests and integration tests for retention during a FULL, repair during a backup, and unload during GC).
 - **Compatibility:** Snapshots written with reuse restore identically with 0.16.x code paths (unchanged format).
 - **Privacy:** No new default-level log content except `blob_inventory_unavailable { code }`.
 
@@ -643,16 +692,18 @@ Not applicable.
 - [ ] WHEN a file from a FULL with reused blobs is restored, THE SYSTEM SHALL produce bytes whose SHA-256 equals the manifest hash (F1 AC6)
 
 **PRD F2 — no snapshot refers to deleted content**
-- [ ] WHILE a backup job runs, THE SYSTEM SHALL start a retention, GC, "Run retention now" or "GC orphan content" job only after the backup job has settled (F2 AC1, AC2)
+- [ ] WHILE a backup job runs, THE SYSTEM SHALL start a retention, GC, "Run retention now", "GC orphan content" or "Repair backup index" job only after the backup job has settled (F2 AC1, AC2, AC9)
 - [ ] WHILE a retention or GC job runs, THE SYSTEM SHALL start a backup job only after it has settled (F2 AC3)
 - [ ] WHEN a FULL longer than the GC age gate is committed, THE SYSTEM SHALL have run no GC sweep on this device since the FULL started (F2 AC4)
-- [ ] WHEN a reused hash is absent from the re-check listing, THE SYSTEM SHALL upload it before writing the manifest (F2 AC5)
+- [ ] WHEN a hash the snapshot refers to is absent from the re-check listing, THE SYSTEM SHALL upload it before the second conflict check (F2 AC5)
+- [ ] IF another device holds a fresh `gc_lock` at the re-check, THEN THE SYSTEM SHALL fail the run with retryable `GC_IN_PROGRESS` and commit nothing (F2 AC7)
+- [ ] WHEN the plugin unloads during a GC or retention job, THE SYSTEM SHALL stop that job before its next delete and not start queued jobs (F2 AC8)
 - [ ] IF the re-check listing fails, THEN THE SYSTEM SHALL write no manifest, index entry or HEAD and report a retryable failure (F2 AC6)
 
 **PRD F3 — INC reuse**
-- [ ] WHEN an INC's changed paths have hashes in `referenced ∩ stored`, THE SYSTEM SHALL record them without uploading those blobs (F3 AC1, AC2)
+- [ ] WHEN an INC's changed paths (copies, reverts) have hashes in `referenced ∩ stored`, THE SYSTEM SHALL record them without uploading those blobs (F3 AC1, AC2)
 - [ ] THE SYSTEM SHALL use only the hashes of `manifest.files` as INC upload candidates (F3 AC3, ADR-5)
-- [ ] WHEN an INC reused any blob, THE SYSTEM SHALL run the same re-check as a FULL before step 3 (F3 AC4)
+- [ ] WHEN an INC reused any blob or ran longer than the GC age gate, THE SYSTEM SHALL run the same re-check as a FULL before step 2 (F3 AC4)
 
 **PRD F4 — chain-limit default**
 - [ ] THE SYSTEM SHALL use 150 as `CHAIN_LIMIT_DEFAULT` for new settings (F4 AC1)
@@ -662,7 +713,8 @@ Not applicable.
 
 **PRD F5 — diagnostics**
 - [ ] WHERE Diagnostic logging is on, THE SYSTEM SHALL log `backup_blobs_planned`, `blob_inventory_built`, `blob_recheck_done` and `job_waited` with counts and durations only (F5 AC1–AC4)
-- [ ] WHERE Diagnostic logging is off, THE SYSTEM SHALL emit none of them, and at most `blob_inventory_unavailable { code }` (F5 AC5)
+- [ ] WHEN a job waited 10 minutes or longer, THE SYSTEM SHALL log `job_waited` at info level with kind and duration only (F5 AC5)
+- [ ] WHERE Diagnostic logging is off, THE SYSTEM SHALL emit none of the debug lines; default level shows at most `blob_inventory_unavailable { code }` and long `job_waited` (F5 AC6)
 
 **PRD F6 — design record**
 - [ ] THE SYSTEM's spec 001 `solution.md` ADR-5 SHALL describe the JobQueue + re-check guarantee and link spec 005 (F6 AC1)
@@ -672,7 +724,8 @@ Not applicable.
 ### Known Technical Issues
 
 - Snapshot index rows can be lost when two devices append at the same time (read-modify-write); such a snapshot's blobs are not "referenced" in the inventory → they are re-uploaded rather than reused (safe).
-- Other devices' retention/GC are not serialised with this device's backup; the re-check narrows the window to seconds but does not close it (PRD Won't Have).
+- Other devices' retention/GC are not serialised with this device's backup. The re-check refuses to commit during a foreign sweep; a sweep that starts after the re-check remains a residual risk (PRD Won't Have, Risks).
+- A backup running at plugin unload is not aborted (unchanged from today); the new instance's queue does not know it.
 
 ### Technical Debt
 
@@ -681,11 +734,15 @@ Not applicable.
 
 ### Implementation Gotchas
 
-- `listFolder` on `content/` returns up to 256 folder entries (`<hh>/`); filter `tag === 'file'` and a 64-hex name (GC does the same at `GCService.ts:208-210`).
+- `listFolder` on `content/` returns up to 256 folder entries (`<hh>/`); the inventory filters `tag === 'file'` and a 64-hex name. GC does **not** filter on hex (`GCService.ts:208-210`) and its tests use non-hex names (`tests/services/gc-service.test.ts:36-38`) — keep GC's own listing and filter.
+- GC fails today when `content/` is missing (`PATH_NOT_FOUND` from `listFolder`); keep that. Only the inventory maps it to an empty set.
+- Test fakes implement only `listFolder` (`tests/services/gc-service.test.ts:107`, `tests/services/repair-service.test.ts:89`, `tests/integration/_harness.ts:117`); add `listFolderMeasured` to the harness fake used by BackupService/inventory tests.
+- `LazyDropboxProxy` (`src/main.ts:84-129`) needs a `listFolderMeasured` forwarder; the `as unknown as DropboxClient` cast hides a missing one until runtime.
 - `listFolder` retries restart the pagination from the first page; `requests` must count the pages of the successful attempt.
 - `commitSnapshot` must call `recordCommitted` only after step 4 succeeded, otherwise a failed commit would mark blobs as referenced.
 - The BACKUP_RUNNING handler calls `scheduleRetentionIfDue()` after the backup job has settled; the enqueued retention therefore runs after the backup (FIFO) — keep that call outside the backup job so it cannot wait for itself.
-- `MaintenanceScheduler`'s abort-on-unload stays; `JobQueue.close()` additionally drops jobs not yet started.
+- `MaintenanceScheduler`'s abort-on-unload stays; `JobQueue.close()` additionally aborts the running job's signal and drops jobs not yet started.
+- The BACKUP_RUNNING handler's catch must check `JOB_QUEUE_CLOSED` first and return silently (no failure booking, no banner, no FSM call on an unloaded plugin).
 
 ## Glossary
 

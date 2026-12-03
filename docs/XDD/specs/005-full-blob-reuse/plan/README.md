@@ -1,6 +1,6 @@
 ---
 title: "Full backups reuse content already on Dropbox"
-status: draft
+status: complete
 version: "1.0"
 ---
 
@@ -115,12 +115,13 @@ When implementation requires changes from the specification:
 
 - **ADR-1**: reuse a blob only if the snapshot index references it AND the `content/` listing contains it.
 - **ADR-2**: `BlobInventory` keeps that set in memory: refreshed by every FULL, built lazily by the first INC, extended by local commits, invalidated after local retention/GC.
-- **ADR-3**: `JobQueue` (FIFO, device-local) wired in `main.ts` around backup, background retention, GC trigger, "Run retention now", "GC orphan content". No job awaits another job.
-- **ADR-4**: re-check reused hashes with a fresh listing after the 2nd conflict check, before the manifest upload; a failure aborts before step 3.
+- **ADR-3**: `JobQueue` (FIFO, device-local) wired in `main.ts` around backup, background retention (incl. its LocalIndex save), GC trigger, "Run retention now", "GC orphan content", "Repair backup index". No job awaits another job; `close()` aborts the running job; waits ≥ 10 min logged at info.
+- **ADR-4**: re-check between step 1 and step 2: refuse while a foreign `gc_lock` is fresh (`GC_IN_PROGRESS`, retryable), then list `content/` and upload every missing hash of the snapshot; runs when anything was reused or the run is older than 5 min.
 - **ADR-5**: INC upload candidates = hashes of `manifest.files` only.
 - **ADR-6**: chain-limit default 150; settings schema 1.3 migrates a stored 200 to 150.
 - **ADR-7**: any inventory failure → upload everything (today's behaviour) + `info blob_inventory_unavailable {code}`; missing `content/` = empty.
-- **ADR-8/9**: `listFolderMeasured`; debug lines `blob_inventory_built`, `backup_blobs_planned`, `blob_recheck_done`, `job_waited`; spec 001 ADR-5 corrected.
+- **ADR-8/9**: `listFolderMeasured` (+ `LazyDropboxProxy` forwarder); debug lines `blob_inventory_built`, `backup_blobs_planned`, `blob_recheck_done`, `job_waited`; spec 001 ADR-5 corrected.
+- **ADR-10**: GC and retention take an abort signal and stop before the next delete.
 
 **Implementation Context**:
 
@@ -148,7 +149,7 @@ Each phase is defined in a separate file. Tasks follow red-green-refactor: **Pri
 > **Tracking Principle**: Track logical units that produce verifiable outcomes. The TDD cycle is the method, not separate tracked items.
 
 - [ ] [Phase 1: Building blocks](phase-1.md)
-- [ ] [Phase 2: Blob inventory and backup reuse](phase-2.md)
+- [ ] [Phase 2: Abortable clean-up, blob inventory and backup reuse](phase-2.md)
 - [ ] [Phase 3: Job queue wiring](phase-3.md)
 - [ ] [Phase 4: Docs, integration tests and release check](phase-4.md)
 
@@ -174,21 +175,24 @@ Before this plan is ready for implementation, verify:
 
 | PRD AC | Task |
 |---|---|
-| F1 AC1, AC2, AC3, AC4 | T2.1 (plan/reuse rule), T2.2 (FULL upload set) |
-| F1 AC5 (fallback) | T2.1 |
+| F1 AC1, AC2, AC3, AC4 | T2.2 (reuse rule), T2.3 (FULL upload set) |
+| F1 AC5 (fallback) | T2.2 |
 | F1 AC6 (restore byte-identical) | T4.2 |
 | F2 AC1, AC2, AC3 (no overlap) | T1.1 (queue), T3.1 (wiring) |
 | F2 AC4 (long FULL, no GC on this device) | T3.1, T4.2 |
-| F2 AC5 (missing reused blob re-uploaded) | T2.1 (recheck), T2.2 (commitSnapshot) |
-| F2 AC6 (recheck failure aborts) | T2.2 |
-| F3 AC1, AC2, AC3, AC4 | T2.2 |
+| F2 AC5 (missing blob re-uploaded) | T2.2 (recheck), T2.3 (commitSnapshot) |
+| F2 AC6 (recheck failure aborts) | T2.3 |
+| F2 AC7 (foreign GC running → not recorded) | T2.1 (`readGcLockState`), T2.2 (recheck), T4.2 |
+| F2 AC8 (unload stops clean-up) | T1.1 (close aborts), T2.1 (abortable loops), T3.1, T4.2 |
+| F2 AC9 (repair waits for backup) | T3.1, T4.2 |
+| F3 AC1, AC2, AC3, AC4 | T2.3 |
 | F4 AC1, AC2, AC3 | T1.3 |
 | F4 AC4 (description) | T1.3 (pin existing text with a test) |
-| F5 AC1 (`backup_blobs_planned`) | T2.2 |
-| F5 AC2 (`blob_inventory_built` / `_unavailable`) | T2.1 (+ `listFolderMeasured` T1.2) |
-| F5 AC3 (`blob_recheck_done`) | T2.1 |
-| F5 AC4 (`job_waited`) | T1.1 |
-| F5 AC5 (nothing at default level but the code line) | T2.1, T1.1 |
+| F5 AC1 (`backup_blobs_planned`) | T2.3 |
+| F5 AC2 (`blob_inventory_built` / `_unavailable`) | T2.2 (+ `listFolderMeasured` T1.2) |
+| F5 AC3 (`blob_recheck_done`) | T2.2 |
+| F5 AC4, AC5 (`job_waited`, info from 10 min) | T1.1 |
+| F5 AC6 (default level silent except code/long-wait lines) | T1.1, T2.2, T2.3 |
 | F6 AC1 | T4.1 |
-| PRD Could-have (progress counts uploads) | T2.2 |
-| End-to-end (FULL reuse, retention during FULL, INC rename, fallback, cross-device deletion) | T4.2 |
+| PRD Could-have (progress counts uploads, FULL and INC) | T2.3 |
+| End-to-end (FULL reuse, retention during FULL, repair during backup, unload during GC, foreign gc_lock, copy reuse, fallback) | T4.2 |
