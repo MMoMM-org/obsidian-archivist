@@ -904,6 +904,12 @@ async function commitSnapshot(manifest: SnapshotManifest, newBlobs: Map<string, 
 | step 5 mid | HEAD partially written | Dropbox `files/upload` is atomic per file — no partial-HEAD state; either succeeds or old HEAD persists |
 | step 5 done, before step 6 | remote state consistent (manifest + snapshot_index + HEAD), local index stale | startup reconciles local index against HEAD; re-hashes any files not already in index — the next incremental uploads ONLY files whose hash actually changed (not every file since last full) |
 
+**Amended by spec 005 (2026-12-03)** — see [spec 005 solution](../005-full-blob-reuse/solution.md#solution-strategy). The step order above is unchanged; three things around it are:
+
+- **Step 1 uploads only blobs that are not already reusable.** A blob is reusable when a retained snapshot references it in `snapshot_index.json` and it is present in the `content/` listing. This holds for a FULL as well as an INC, so `newBlobs` of a FULL is no longer "every blob of the vault". If the reuse inventory cannot be built, step 1 uploads all candidates as before.
+- **A re-check runs between step 1 and step 2.** Every hash the snapshot refers to (reused or uploaded in this run) is checked against a fresh `content/` listing and missing ones are uploaded; while another device holds a fresh `gc_lock` the run stops with the retryable `GC_IN_PROGRESS`. The check runs when anything was reused or the run is older than GC's 5-minute age gate. A failure here leaves the state of the matrix row "step 1 done, before step 2": blobs uploaded so far are orphans until a later snapshot references them, nothing is committed. Step 2 (`verifyNoConflict`) stays the last call before the manifest write.
+- **Backup, retention, GC and the manual index repair run one at a time on a device** through a device-local `JobQueue`. Retention from step 7 is a job of its own that runs after the backup has settled, and the GC it triggers is another one. See ADR-5 for what this does and does not guarantee.
+
 ## Runtime View
 
 ### Primary Flow: Incremental Backup Cycle
@@ -1302,9 +1308,13 @@ Not applicable — single-component plugin.
   - Confirmed (auto).
 
 - [x] **ADR-5: GC lock marker file + "list content AFTER manifest upload" ordering.**
-  - Rationale: rules out a race where GC sees a freshly uploaded blob as orphan (manifest not yet written) and deletes it.
-  - Trade-offs: one extra Dropbox file write (`gc_lock`) per GC pass. Cheap.
-  - Confirmed (auto).
+  - Rationale (corrected 2026-12-03, [spec 005 ADR-9](../005-full-blob-reuse/solution.md#architecture-decisions)): the `gc_lock` marker keeps two sweeps from running at the same time, and the listing order together with GC's 5-minute age gate narrows the window in which GC sees a freshly uploaded blob as orphan (manifest not yet written) and deletes it. The ordering does **not** rule that race out, as this ADR originally claimed: a backup whose step 1 outlasts the age gate, or one that refers to a blob already on Dropbox, can have that blob deleted by a sweep before its manifest and index entry exist.
+  - Actual guarantee (spec 005 [ADR-3, ADR-4, ADR-10](../005-full-blob-reuse/solution.md#architecture-decisions)):
+    - On one device, backup, retention, GC and the manual index repair run one at a time through a device-local `JobQueue`; a GC or retention job running at plugin unload stops before its next delete. A sweep on the same device can therefore not delete blobs of a backup that is in flight on that device. Exception: a backup still running at unload is not aborted, and the queue of a newly loaded plugin instance does not know it.
+    - Against other devices the queue gives no protection. Between step 1 and step 2 of the commit protocol the backup refuses to commit (retryable `GC_IN_PROGRESS`) while another device holds a fresh `gc_lock`; otherwise it lists `content/` and uploads again every hash of the snapshot that is missing.
+    - Residual risk, not closed: a sweep on another device that starts after the re-check and before this backup's `snapshot_index.json` append can still delete a blob the new snapshot refers to; that snapshot then references a missing blob. See [spec 005, Known Technical Issues](../005-full-blob-reuse/solution.md#known-technical-issues).
+  - Trade-offs: one extra Dropbox file write (`gc_lock`) per GC pass. Cheap. The re-check adds one vault-root listing and one `content/` listing per backup that reused content or ran longer than the age gate.
+  - Confirmed (auto); correction confirmed by user 2026-12-03 (spec 005, batch).
 
 - [x] **ADR-6: Designated-device coordination with HEAD-based conflict detection on every backup.**
   - Rationale: matches 95% of multi-device usage without the complexity of a dynamic lease; explicit conflict detection prevents split-history when two devices are accidentally both designated.

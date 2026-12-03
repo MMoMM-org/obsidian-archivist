@@ -144,6 +144,10 @@ What to expect:
 - The Backup Browser refreshes to reflect the new snapshot list.
 - The 24-hour throttle resets.
 - A background sweep is queued to actually free up Dropbox space.
+- If a backup is running, retention starts when the backup has
+  finished, and the sweep after it. A backup that becomes due in the
+  meantime waits for them in the same way, so the toast can take a
+  while to appear after a long backup.
 
 If something goes wrong with one or more deletes, the toast says how
 many failed. The detail (which ids, which error) is in the developer

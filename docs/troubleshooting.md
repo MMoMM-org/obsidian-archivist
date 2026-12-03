@@ -111,7 +111,7 @@ index missing or damaged), the snapshots column shows the error and a
 diagnostics** shows the chain
 length since the last full backup, which is the main cause of slow
 loads. The chain length is capped by **Settings → Archivist → Backup
-schedule → Full backup after incremental backups** (default 200); lower
+schedule → Full backup after incremental backups** (default 150); lower
 it if loads and restores stay slow. See
 [Settings reference → Backup schedule](settings-reference.md#backup-schedule).
 
@@ -277,15 +277,91 @@ Useful log prefixes:
   - `full_phase` (`phase`: `reading`, `uploading` or `committing`,
     `total`, `ms`) — the full backup entered a phase; `ms` counts from
     `full_started`. The last phase before a stall or failure shows
-    where the time went.
-  - `full_committed` (`snapshot_id`, `file_count`, `blob_count`, `ms`)
-    — the full backup was committed.
+    where the time went. For `uploading`, `total` is the number of
+    blobs this backup uploads, not the number of blobs in the snapshot.
+  - `full_committed` (`snapshot_id`, `file_count`, `blob_count`,
+    `reused_count`, `ms`) — the full backup was committed. `blob_count`
+    is the number of blobs this backup uploaded, `reused_count` the
+    number it found on Dropbox and did not upload again; the snapshot
+    holds `blob_count` + `reused_count` blobs. In earlier versions a
+    full backup uploaded every blob, so `blob_count` was the total of
+    the snapshot — compare old and new log lines with that in mind.
+    Blobs uploaded again by the check before the commit
+    (`blob_recheck_done`, `missing`) are not counted in `blob_count`.
   - `full_failed` (`reason`, `code`, `ms`) — the full backup failed;
     `backup_failed` follows.
   - `vault_meta_claim_failed` (`code`; warning, always logged) — the
     first full backup on a new Dropbox folder committed, but recording
     this vault as the folder's owner failed. The backup itself is fine;
     the next backup retries the claim.
+- Content reuse lines (diagnostic logging only unless noted). A backup
+  uploads only content that is not on Dropbox yet; see
+  [Architecture overview → Snapshots: full and incremental](architecture-overview.md#snapshots-full-and-incremental).
+  - `blob_inventory_built` (`referenced`, `stored`, `reusable`,
+    `list_requests`, `ms`) — Archivist worked out which content is
+    already on Dropbox. `referenced` is the number of blobs the
+    snapshot list refers to, `stored` the number of blobs in
+    `content/`, `reusable` the number that are both. `list_requests` is
+    the number of Dropbox list requests for `content/`. Written at
+    every full backup, and at the first incremental backup after start
+    or after a retention or clean-up run.
+  - `blob_inventory_unavailable` (`code`; info, always logged) — the
+    snapshot list or the `content/` listing could not be read, so this
+    backup uploads all of its content without reuse. The backup itself
+    is not affected, it only takes longer. `INDEX_MISSING` is expected
+    once on a new Dropbox folder. If the line repeats on every full
+    backup, run **Archivist: Repair backup index (rebuild from Dropbox
+    manifests)**.
+  - `backup_blobs_planned` (`kind`: `full` or `inc`, `planned`,
+    `reused`, `upload`) — what a backup does with its content:
+    `planned` is the number of blobs it needs, `reused` the number
+    already on Dropbox, `upload` the number it uploads
+    (`planned` = `reused` + `upload`). A full backup of an unchanged
+    vault shows `upload` 0.
+  - `blob_recheck_done` (`checked`, `missing`, `foreign_gc_lock`,
+    `list_requests`, `ms`) — the check right before a backup is
+    committed: every blob the snapshot refers to must still be in
+    `content/`. `checked` is the number of blobs checked, `missing` the
+    number that were gone and are uploaded again (expect 0).
+    `foreign_gc_lock` is `true` when another device is cleaning up
+    `content/`; the backup then stops before the commit, `missing` and
+    `list_requests` are 0 and `backup_deferred` follows. A short
+    incremental backup that reused nothing skips the check and writes
+    no line.
+  - `backup_deferred` (`code`, `kind`, `reason`; info, always logged)
+    — a backup stopped before its commit because another device was
+    cleaning up `content/` (`code` is `GC_IN_PROGRESS`). Nothing was
+    committed and nothing is lost: Archivist retries at the next due
+    backup. No notice and no banner are shown; the status bar shows
+    the warning icon until the next attempt. `kind` and `reason` are
+    as in `backup_failed`.
+- Job queue lines. On one device, backups, retention, the blob
+  clean-up and the index repair run one at a time; whatever starts
+  while another is running waits for it.
+  - `job_waited` (`job`, `behind`, `ms`) — a job waited `ms`
+    milliseconds for the job before it. `job` and `behind` are
+    `backup`, `retention`, `retention_manual`, `gc`, `gc_manual` or
+    `repair` (`gc` is the blob clean-up; `_manual` marks a run started
+    from the command palette). Diagnostic logging only for waits under
+    10 minutes; always logged (info) from 10 minutes. A long wait
+    behind `gc` or `retention` means a clean-up is slow, not that the
+    backup failed.
+  - `gc_aborted` (`deleted_count`) and `retention_aborted`
+    (`pruned_count`) (info, always logged) — Obsidian closed or the
+    plugin was disabled while a clean-up was running; it stopped before
+    its next delete. The counts are what it had deleted so far. The
+    next run does the rest. `maintenance_retention_aborted` (no fields,
+    diagnostic logging only) follows `retention_aborted` for the
+    scheduled retention run.
+  - `backup_dropped_queue_closed` (`code`),
+    `gc_sweep_dropped_queue_closed` (`code`),
+    `job_dropped_queue_closed` (`job`) and
+    `maintenance_retention_dropped` (`code`) (diagnostic logging only)
+    — a job that was still waiting when the plugin was unloaded did
+    not start: a backup, the clean-up after retention, a command from
+    the palette (`job` as in `job_waited`) or the scheduled retention.
+    `code` is `JOB_QUEUE_CLOSED`. Not an error; scheduled work is due
+    again at the next start.
 - `backup_failed` (`code`, `kind`, `reason`, `ms`, `permanent`; error,
   always logged) — a backup run failed. `kind` is the kind the run had
   settled on when it failed (`full` or `inc`; a run that fails before

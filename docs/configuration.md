@@ -27,7 +27,7 @@ settings tab groups fields into sections that match the H2 headings below.
 | `full_day_of_week` | `DayOfWeek` | `0` | Day of the week the next full backup runs (`0` = Sunday). |
 | `full_time_of_day` | `string` | `'03:00'` | Local time of day the next full backup is scheduled to run. |
 | `inc_interval_minutes` | `IncIntervalMinutes` | `15` | Incremental backup interval (minutes between scheduled incrementals). |
-| `chain_limit_incs` | `number` | `200` | Full backup after incremental backups — once the current chain holds this many incremental backups, the next backup runs as a full backup and starts a new chain. Whole number, 50–500. An invalid stored value falls back to `200` without resetting other settings. |
+| `chain_limit_incs` | `number` | `150` | Full backup after incremental backups — once the current chain holds this many incremental backups, the next backup runs as a full backup and starts a new chain. A full backup uploads only content that is not on Dropbox yet. Whole number, 50–500. An invalid stored value falls back to `150` without resetting other settings. A stored `200` (the default of earlier versions) is changed to `150` once on update. |
 | `active_window_enabled` | `boolean` | `false` | When enabled, backups only run inside the active window below. |
 | `active_window_start` | `string` | `'08:00'` | Start of the active window (local time). |
 | `active_window_end` | `string` | `'22:00'` | End of the active window (local time). |

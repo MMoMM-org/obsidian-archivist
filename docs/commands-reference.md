@@ -41,6 +41,14 @@ command name or ID.
   are two distinct surfaces. See
   [docs/usage.md](usage.md#browse-all-versions-of-a-file-file-versions-tab)
   for the distinction.
+- **Commands that change the backup wait for each other.** *Run
+  retention now (delete)*, *Remove unused backup blobs* and *Repair
+  backup index (rebuild from Dropbox manifests)* do not run while a
+  backup is running, and a backup does not start while one of them is
+  running. The one that comes second starts when the first has
+  finished, so the result notice can take a while to appear. A wait is
+  logged as `job_waited`; see
+  [docs/troubleshooting.md](troubleshooting.md#debug-information).
 - **Repair and GC commands are advanced.** They exist for recovery scenarios
   documented in [docs/troubleshooting/dropbox-corruption.md](troubleshooting/dropbox-corruption.md).
   Run them only when the troubleshooting guide directs you to.
