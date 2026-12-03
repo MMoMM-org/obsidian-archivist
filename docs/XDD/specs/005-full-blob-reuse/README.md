@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-03 |
-| **Current Phase** | PLAN |
+| **Current Phase** | Ready |
 | **Decomposition tier** | Incremental |
 | **Model tier** | frontier |
 | **Last Updated** | 2026-12-03 |
@@ -15,8 +15,8 @@
 | Document | Status | Notes |
 |----------|--------|-------|
 | requirements.md | completed | Approved 2026-12-03 |
-| solution.md | completed | Approved 2026-12-03, ADR-1..9 |
-| plan/ | in_progress | |
+| solution.md | completed | Approved 2026-12-03, ADR-1..10 (revised after validation) |
+| plan/ | completed | 4 phases, 12 tasks; validated 2026-12-03 |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
 
@@ -41,6 +41,7 @@
 | 2026-12-03 | Decomposition tier: Incremental | Classifier recommended Incremental (3 must-have features, 26 ACs, 2 new components: JobQueue, BlobInventory). Accepted. |
 | 2026-12-03 | Model tier: frontier | Classifier recommended frontier (novel_pattern=true: device-local JobQueue; high_risks=2; adr_count=9). Accepted. |
 | 2026-12-03 | Validation revisions (3 validators) | Re-check moved between step 1 and step 2 and widened to all snapshot hashes; foreign fresh gc_lock refuses the commit (GC_IN_PROGRESS, user confirmed); GC/retention abortable on unload (ADR-10, user confirmed); no queue timeout, job_waited at info from 10 min (user confirmed); Repair backup index queued; MaintenanceScheduler runs retention + LocalIndex save in one job; GC keeps its own listing/filter/missing-folder error; LazyDropboxProxy forwarder; PRD gains F2 AC7–AC9 and F5 AC5. |
+| 2026-12-03 | Specification finalized → Ready | PRD, SDD and plan complete and validated; docs PR first, implementation on its own branch. |
 
 ## Context
 
