@@ -1,6 +1,6 @@
 ---
 title: "Phase 2: Abortable clean-up, blob inventory and backup reuse"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 2
 ---
@@ -41,7 +41,7 @@ phase: 2
 
 Makes clean-up abortable, adds the inventory and makes FULL and INC upload only what is not reusable, with the re-check.
 
-- [ ] **T2.1 Abortable GC and retention, gc_lock state export** `[activity: backend-domain]`
+- [x] **T2.1 Abortable GC and retention, gc_lock state export** `[activity: backend-domain]`
 
   1. Prime: `[ref: SDD/ADR-10]` `[ref: SDD/Internal API Changes — GCService, RetentionService]`; `tests/services/gc-service.test.ts`, `tests/services/retention-service.test.ts`
   2. Test:
@@ -50,10 +50,10 @@ Makes clean-up abortable, adds the inventory and makes FULL and INC upload only 
   3. Implement: `src/services/GCService.ts` — export `readGcLockState`, `checkExistingLock` uses it; abort check before each delete; `GCResult` state `'aborted'`; `src/services/RetentionService.ts` — optional signal on `runIfDue` / `runNow`, checked before each delete
   4. Validate: GC and retention suites green; typecheck; lint
   5. Success:
-     - [ ] Clean-up stops before its next delete when aborted `[ref: PRD/F2 AC8]`
-     - [ ] Foreign GC detectable `[ref: PRD/F2 AC7]`
+     - [x] Clean-up stops before its next delete when aborted `[ref: PRD/F2 AC8]`
+     - [x] Foreign GC detectable `[ref: PRD/F2 AC7]`
 
-- [ ] **T2.2 BlobInventory class** `[activity: backend-domain]`
+- [x] **T2.2 BlobInventory class** `[activity: backend-domain]`
 
   1. Prime: `[ref: SDD/Internal API Changes — BlobInventory class]` `[ref: SDD/Complex Logic]` `[ref: SDD/ADR-1, ADR-2, ADR-4, ADR-7]`
   2. Test (`tests/services/blob-inventory.test.ts`, fake Dropbox + fake SnapshotIndexStore):
@@ -66,12 +66,12 @@ Makes clean-up abortable, adds the inventory and makes FULL and INC upload only 
   3. Implement: `BlobInventory` class and `GcInProgressError` in `src/services/BlobInventory.ts` (file-level "why" comment: spec 005, reuse rule, cache lifecycle)
   4. Validate: unit tests green; typecheck; lint
   5. Success:
-     - [ ] Reuse decision follows ADR-1 `[ref: PRD/F1 AC2, AC3, AC4]`
-     - [ ] Failures never fail a backup at planning time `[ref: PRD/F1 AC5]`
-     - [ ] Missing blobs and foreign GC detected `[ref: PRD/F2 AC5, AC7]`
-     - [ ] Diagnostics `[ref: PRD/F5 AC2, AC3, AC6]`
+     - [x] Reuse decision follows ADR-1 `[ref: PRD/F1 AC2, AC3, AC4]`
+     - [x] Failures never fail a backup at planning time `[ref: PRD/F1 AC5]`
+     - [x] Missing blobs and foreign GC detected `[ref: PRD/F2 AC5, AC7]`
+     - [x] Diagnostics `[ref: PRD/F5 AC2, AC3, AC6]`
 
-- [ ] **T2.3 BackupService: FULL/INC reuse and re-check** `[activity: backend-domain]`
+- [x] **T2.3 BackupService: FULL/INC reuse and re-check** `[activity: backend-domain]`
 
   1. Prime: `[ref: SDD/Implementation Examples]` `[ref: SDD/ADR-4, ADR-5, ADR-8]` `[ref: SDD/Implementation Gotchas]`; `tests/services/backup-service.test.ts` (existing FULL/INC/commit tests), `tests/integration/_harness.ts`
   2. Test (`tests/services/backup-service.test.ts`, BackupService with a real `BlobInventory` over the fake Dropbox):
@@ -87,11 +87,11 @@ Makes clean-up abortable, adds the inventory and makes FULL and INC upload only 
   3. Implement: `src/services/BackupService.ts` — optional dep `blobInventory`; `executeFull` plans before upload; INC passes `manifest.files` hashes as candidates and sets the progress total from the plan; `commitSnapshot` gains `reusedHashes` and `runStartedAtMs`, runs the re-check between step 1 and step 2, uploads missing blobs from `fileBytes`, calls `recordCommitted` after step 4; keep additions small (CON-5) — helper logic belongs in BlobInventory
   4. Validate: backup-service tests and the whole suite green (existing integration tests without the dep unchanged); typecheck; lint
   5. Success:
-     - [ ] FULL uploads only non-reusable content `[ref: PRD/F1 AC1, AC2, AC3, AC4]`
-     - [ ] INC reuses and no longer re-uploads unchanged files `[ref: PRD/F3 AC1–AC4]`
-     - [ ] No manifest refers to a blob absent from the re-check; none is written during a foreign sweep `[ref: PRD/F2 AC5, AC6, AC7]`
-     - [ ] Counts in the log and progress `[ref: PRD/F5 AC1]`
+     - [x] FULL uploads only non-reusable content `[ref: PRD/F1 AC1, AC2, AC3, AC4]`
+     - [x] INC reuses and no longer re-uploads unchanged files `[ref: PRD/F3 AC1–AC4]`
+     - [x] No manifest refers to a blob absent from the re-check; none is written during a foreign sweep `[ref: PRD/F2 AC5, AC6, AC7]`
+     - [x] Counts in the log and progress `[ref: PRD/F5 AC1]`
 
-- [ ] **T2.4 Phase validation** `[activity: validate]`
+- [x] **T2.4 Phase validation** `[activity: validate]`
 
   - `npm test`, `npm run typecheck`, `npm run lint` green; crash-matrix rows of spec 001 still hold (re-check failure = "step 1 done, before step 2" row).

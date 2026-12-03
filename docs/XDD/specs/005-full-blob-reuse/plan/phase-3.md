@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: Job queue wiring"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 3
 ---
@@ -42,6 +42,8 @@ Routes every backup, clean-up and repair entry point through one queue and hands
      - `tests/ui/commands.test.ts`: "GC orphan content", "Run retention now" and "Repair backup index" run through the injected `jobQueue` (kinds `gc_manual`, `retention_manual`, `repair`); while a fake backup job holds the queue the command does not call the service; afterwards it does and shows the usual notice; the "running" notice still appears immediately; dry run and "Clear GC lock" are not queued; `JOB_QUEUE_CLOSED` shows no notice
      - `tests/lifecycle/main.test.ts` (wiring): the BACKUP_RUNNING handler runs the backup inside `jobQueue.run('backup', …)`; a backup rejected with `JOB_QUEUE_CLOSED` books no failure and calls no FSM method; retention (via `runExclusive`) and `triggerGcSweep` enqueue `retention` / `gc`; `scheduleRetentionIfDue` is called after the backup job settled (retention starts after the backup, FIFO); `blobInventory.invalidate` runs inside retention and GC jobs; `BackupService` receives the inventory; `onunload` calls `jobQueue.close()`, a running GC sees its signal aborted and a queued GC does not run
      - a GC triggered by retention never awaits inside the retention job (no deadlock: the retention job settles while GC is still queued)
+     - a backup rejected with `GC_IN_PROGRESS` is retried on the FSM's normal back-off, logged at info with the code only, and raises no error banner and no toast (decision 2026-12-03, phase 2 checkpoint)
+     - `GCService` is constructed without `maxClockSkewMinutes` (keeps `GC_AGE_GATE_MS` valid)
   3. Implement: `src/main.ts` — construct `JobQueue` and `BlobInventory` (vault prefix scoped), wrap the six entry points, pass `runExclusive` to MaintenanceScheduler, invalidate inside retention/GC jobs, pass inventory to BackupService, handle `JOB_QUEUE_CLOSED` first in the backup handler, close on unload; `src/services/MaintenanceScheduler.ts` — optional `runExclusive`, reload index before save; `src/ui/Commands.ts` — `jobQueue` in `RepairCommandsDeps` and `RetentionCommandsDeps`; swallow `JOB_QUEUE_CLOSED` silently (debug only)
   4. Validate: lifecycle, commands, maintenance and full suite green; typecheck; lint
   5. Success:

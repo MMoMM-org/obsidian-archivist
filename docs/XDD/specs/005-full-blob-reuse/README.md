@@ -61,3 +61,5 @@ Branch: `spec/178-full-blob-reuse`.
 ---
 *This file is managed by the xdd-meta skill.*
 | 2026-12-03 | Phase 1 drift: glossary fixed, rest deferred | SDD glossary gained 'repair'; duplicate 64-hex regex (BlobInventory vs util/paths) and 1.1→1.2 migration filling the current default kept (both correct); stale 200 in docs/configuration.md + architecture-overview.md handled in phase 4 |
+| 2026-12-03 | Phase 2 drift: SDD updated, rest deferred | SDD now records BLOB_BYTES_MISSING, INDEX_MISSING, 'aborted' state + gc_aborted/retention_aborted, nowMs, GC_AGE_GATE_MS caveat, no last_retention_at after abort, INC ADR-5 without inventory; GCService↔BlobInventory import cycle (runtime-only) and BackupService size (#181) deferred |
+| 2026-12-03 | GC_IN_PROGRESS retried quietly | User choice: main.ts classifies it separately (info log, no banner, no toast); added to T3.1 together with a check that GCService gets no maxClockSkewMinutes |
