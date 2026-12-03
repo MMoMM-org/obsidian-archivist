@@ -15,6 +15,7 @@ import { MaintenanceScheduler } from '../../src/services/MaintenanceScheduler';
 import type { MaintenanceSchedulerDeps, MaintenanceEvent } from '../../src/services/MaintenanceScheduler';
 import type { LocalIndex } from '../../src/model/Index';
 import type { Logger } from '../../src/infra/Logger';
+import { JobQueueClosedError } from '../../src/services/JobQueue';
 
 // ---------------------------------------------------------------------------
 // Fakes and factories
@@ -25,6 +26,7 @@ function makeLogger(): Logger {
     info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
+    debug: vi.fn(),
   };
 }
 
@@ -395,5 +397,145 @@ describe('MaintenanceScheduler — saveIndex after retention', () => {
     await new Promise((res) => setTimeout(res, 0));
 
     expect(saveIndex).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tests: runExclusive (spec 005, ADR-3) — retention and the last_retention_at
+// save form one exclusive job, so no backup can save LocalIndex in between.
+// ---------------------------------------------------------------------------
+
+describe('MaintenanceScheduler — runExclusive', () => {
+  const flush = (): Promise<void> => new Promise((res) => setTimeout(res, 0));
+
+  /** A runExclusive that records when the exclusive section is entered and left. */
+  function recordingExclusive(order: string[], signal: AbortSignal = new AbortController().signal) {
+    return vi.fn(async <T>(job: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+      order.push('exclusive_enter');
+      try {
+        return await job(signal);
+      } finally {
+        order.push('exclusive_leave');
+      }
+    });
+  }
+
+  it('runs retention and the last_retention_at save inside one exclusive call', async () => {
+    const order: string[] = [];
+    const runExclusive = recordingExclusive(order);
+    const scheduler = new MaintenanceScheduler({
+      runRetention: async () => { order.push('retention'); },
+      loadIndex: async () => makeLocalIndex(null),
+      saveIndex: async () => { order.push('save'); },
+      logger: makeLogger(),
+      runExclusive,
+    });
+
+    await scheduler.scheduleRetentionIfDue();
+    await flush();
+
+    expect(runExclusive).toHaveBeenCalledOnce();
+    expect(order).toEqual(['exclusive_enter', 'retention', 'save', 'exclusive_leave']);
+  });
+
+  it('saves an index loaded after retention finished, so a change made meanwhile survives', async () => {
+    let stored = makeLocalIndex(null);
+    const saveIndex = vi.fn(async (index: LocalIndex) => { stored = index; });
+    const now = Date.now();
+    const scheduler = new MaintenanceScheduler({
+      // A backup that committed while retention was waiting or running.
+      runRetention: async () => { stored = { ...stored, last_inc_snapshot_id: '2026-12-03T10-00-inc' }; },
+      loadIndex: async () => stored,
+      saveIndex,
+      logger: makeLogger(),
+      now: () => now,
+      runExclusive: recordingExclusive([]),
+    });
+
+    await scheduler.scheduleRetentionIfDue();
+    await flush();
+
+    expect(saveIndex).toHaveBeenCalledOnce();
+    expect(stored.last_inc_snapshot_id).toBe('2026-12-03T10-00-inc');
+    expect(stored.last_retention_at).toBe(new Date(now).toISOString());
+  });
+
+  it('hands retention a signal that follows the exclusive job signal', async () => {
+    const queue = new AbortController();
+    let seen: AbortSignal | undefined;
+    let release!: () => void;
+    const gate = new Promise<void>((res) => { release = res; });
+    const saveIndex = vi.fn(async () => {});
+    const scheduler = new MaintenanceScheduler({
+      runRetention: async (signal) => { seen = signal; await gate; },
+      loadIndex: async () => makeLocalIndex(null),
+      saveIndex,
+      logger: makeLogger(),
+      runExclusive: recordingExclusive([], queue.signal),
+    });
+
+    await scheduler.scheduleRetentionIfDue();
+    await flush();
+    expect(seen?.aborted).toBe(false);
+
+    queue.abort();
+    expect(seen?.aborted).toBe(true);
+
+    release();
+    await flush();
+    // An aborted retention is due again next start: no last_retention_at.
+    expect(saveIndex).not.toHaveBeenCalled();
+  });
+
+  it('does not write last_retention_at when retention was aborted through onunload', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((res) => { release = res; });
+    const saveIndex = vi.fn(async () => {});
+    const scheduler = makeScheduler({ runRetention: async () => { await gate; }, saveIndex });
+    const events = collectEvents(scheduler);
+
+    await scheduler.scheduleRetentionIfDue();
+    await flush();
+    scheduler.onunload();
+    release();
+    await flush();
+
+    expect(saveIndex).not.toHaveBeenCalled();
+    expect(events.map((e) => e.type)).not.toContain('MAINTENANCE_DONE');
+  });
+
+  it('a job dropped by a closed queue is silent: no retention, no error log, no event', async () => {
+    const logger = makeLogger();
+    const runRetention = vi.fn(async () => {});
+    const scheduler = new MaintenanceScheduler({
+      runRetention,
+      loadIndex: async () => makeLocalIndex(null),
+      saveIndex: async () => {},
+      logger,
+      runExclusive: async () => { throw new JobQueueClosedError(); },
+    });
+    const events = collectEvents(scheduler);
+
+    await scheduler.scheduleRetentionIfDue();
+    await flush();
+
+    expect(runRetention).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(events).toHaveLength(0);
+  });
+
+  it('without runExclusive, retention still runs and saves on its own', async () => {
+    const saveIndex = vi.fn(async () => {});
+    const runRetention = vi.fn(async () => {});
+    const scheduler = makeScheduler({ runRetention, saveIndex });
+    const events = collectEvents(scheduler);
+
+    await scheduler.scheduleRetentionIfDue();
+    await flush();
+
+    expect(runRetention).toHaveBeenCalledOnce();
+    expect(saveIndex).toHaveBeenCalledOnce();
+    expect(events.map((e) => e.type)).toEqual(['MAINTENANCE_STARTED', 'MAINTENANCE_DONE']);
   });
 });

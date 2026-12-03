@@ -18,6 +18,7 @@ import type { ScheduleSettings } from '../../src/model/Settings';
 import type { Command } from 'obsidian';
 import { S } from '../../src/ui/strings';
 import { testSetTimeoutFn, testClearTimeoutFn } from '../fixtures/fsm-timers';
+import { JobQueue, type JobKind } from '../../src/services/JobQueue';
 
 function makeLogger(): Logger {
   return { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
@@ -90,6 +91,40 @@ function makeNotify(): { fn: NotifyFn; calls: NotifyCall[] } {
   };
   return { fn, calls };
 }
+
+function makeJobQueue(): JobQueue {
+  return new JobQueue({ logger: makeLogger() });
+}
+
+/**
+ * Occupies the queue the way a running backup does. The commands under test
+ * enqueue behind it; `finish` lets them through.
+ */
+function holdQueueWithBackup(queue: JobQueue): { finish: () => Promise<void> } {
+  let release!: () => void;
+  const gate = new Promise<void>((res) => { release = res; });
+  const backup = queue.run('backup', () => gate);
+  return {
+    finish: async () => {
+      release();
+      await backup;
+    },
+  };
+}
+
+/** Kinds passed to `queue.run`, in call order. */
+function spyOnKinds(queue: JobQueue): JobKind[] {
+  const kinds: JobKind[] = [];
+  const run = queue.run.bind(queue);
+  vi.spyOn(queue, 'run').mockImplementation((kind, job) => {
+    kinds.push(kind);
+    return run(kind, job);
+  });
+  return kinds;
+}
+
+/** Lets already-settled promises and queue hand-overs run. */
+const settle = (): Promise<void> => new Promise((res) => setTimeout(res, 0));
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -358,6 +393,7 @@ describe('registerRepairCommands', () => {
     const { fn: notify } = makeNotify();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair() as never,
       notify,
       logger: makeLogger(),
@@ -372,6 +408,7 @@ describe('registerRepairCommands', () => {
     const { fn: notify } = makeNotify();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair() as never,
       notify,
       logger: makeLogger(),
@@ -397,6 +434,7 @@ describe('registerRepairCommands', () => {
     const { fn: notify, calls } = makeNotify();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair({
         command: 'rebuild',
         result: {
@@ -409,6 +447,7 @@ describe('registerRepairCommands', () => {
       logger: makeLogger(),
     });
     await captured.byId.get('archivist-repair-backup-index')!.callback!();
+    await settle(); // the command runs as a queued job
     expect(calls.some((c) => c.message === S.REPAIR_INDEX_RUNNING)).toBe(true);
     expect(calls.some((c) => c.message === S.REPAIR_INDEX_OK(3, 1, 1))).toBe(true);
   });
@@ -418,6 +457,7 @@ describe('registerRepairCommands', () => {
     const { fn: notify, calls } = makeNotify();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair({
         command: 'rebuild',
         throws: new Error('network down'),
@@ -426,6 +466,7 @@ describe('registerRepairCommands', () => {
       logger: makeLogger(),
     });
     await captured.byId.get('archivist-repair-backup-index')!.callback!();
+    await settle(); // the command runs as a queued job
     expect(calls.some((c) => c.message === S.REPAIR_INDEX_FAILED('network down'))).toBe(true);
   });
 
@@ -438,6 +479,7 @@ describe('registerRepairCommands', () => {
     const { fn: notify, calls } = makeNotify();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair({
         command: 'gc',
         result: { state: 'swept', deleted: ['a', 'b'], kept_count: 7, skipped_age_gate: 3 },
@@ -446,6 +488,7 @@ describe('registerRepairCommands', () => {
       logger: makeLogger(),
     });
     await captured.byId.get('archivist-gc-orphan-content')!.callback!();
+    await settle(); // the command runs as a queued job
     expect(calls.some((c) => c.message === S.GC_OK_SWEPT(2, 7, 3))).toBe(true);
   });
 
@@ -455,6 +498,7 @@ describe('registerRepairCommands', () => {
     const logger = makeLogger();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair({
         command: 'gc',
         result: { state: 'swept', deleted: ['a', 'b'], kept_count: 7, skipped_age_gate: 3 },
@@ -463,6 +507,7 @@ describe('registerRepairCommands', () => {
       logger,
     });
     await captured.byId.get('archivist-gc-orphan-content')!.callback!();
+    await settle(); // the command runs as a queued job
     expect(logger.info).toHaveBeenCalledWith('gc_orphan_content_command_done', {
       state: 'swept',
       deleted_count: 2,
@@ -476,6 +521,7 @@ describe('registerRepairCommands', () => {
     const { fn: notify, calls } = makeNotify();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair({
         command: 'gc',
         result: { state: 'skipped_no_index' },
@@ -484,6 +530,7 @@ describe('registerRepairCommands', () => {
       logger: makeLogger(),
     });
     await captured.byId.get('archivist-gc-orphan-content')!.callback!();
+    await settle(); // the command runs as a queued job
     expect(calls.some((c) => c.message === S.GC_OK_NO_INDEX)).toBe(true);
   });
 
@@ -492,6 +539,7 @@ describe('registerRepairCommands', () => {
     const { fn: notify, calls } = makeNotify();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair({
         command: 'gc',
         result: { state: 'skipped_locked', blocking_lock: { age_ms: 12 * 60 * 1000 } },
@@ -500,6 +548,7 @@ describe('registerRepairCommands', () => {
       logger: makeLogger(),
     });
     await captured.byId.get('archivist-gc-orphan-content')!.callback!();
+    await settle(); // the command runs as a queued job
     expect(calls.some((c) => c.message === S.GC_OK_LOCKED(12))).toBe(true);
   });
 
@@ -509,11 +558,13 @@ describe('registerRepairCommands', () => {
     const logger = makeLogger();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair({ command: 'gc', result: { state: 'aborted', deleted: ['a'] } }) as never,
       notify,
       logger,
     });
     await captured.byId.get('archivist-gc-orphan-content')!.callback!();
+    await settle(); // the command runs as a queued job
     await vi.waitFor(() => {
       expect(logger.info).toHaveBeenCalledWith(
         'gc_orphan_content_command_done',
@@ -528,6 +579,7 @@ describe('registerRepairCommands', () => {
     const { fn: notify, calls } = makeNotify();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair({
         command: 'gc',
         throws: new Error('lock contention'),
@@ -536,6 +588,7 @@ describe('registerRepairCommands', () => {
       logger: makeLogger(),
     });
     await captured.byId.get('archivist-gc-orphan-content')!.callback!();
+    await settle(); // the command runs as a queued job
     expect(calls.some((c) => c.message === S.GC_FAILED('lock contention'))).toBe(true);
   });
 
@@ -548,6 +601,7 @@ describe('registerRepairCommands', () => {
     const { fn: notify, calls } = makeNotify();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair({ command: 'clear', cleared: true }) as never,
       notify,
       logger: makeLogger(),
@@ -561,6 +615,7 @@ describe('registerRepairCommands', () => {
     const { fn: notify, calls } = makeNotify();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair({ command: 'clear', cleared: false }) as never,
       notify,
       logger: makeLogger(),
@@ -574,6 +629,7 @@ describe('registerRepairCommands', () => {
     const { fn: notify, calls } = makeNotify();
     registerRepairCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       repair: makeRepair({
         command: 'clear',
         throws: new Error('insufficient permissions'),
@@ -619,6 +675,7 @@ describe('registerRetentionCommands', () => {
     const logger = makeLogger();
     registerRetentionCommands({
       plugin,
+      jobQueue: makeJobQueue(),
       retention: {
         dryRun: vi.fn(),
         runNow: vi.fn(async () => ({ ran: true, failed_deletes: [], ...result })),
@@ -644,5 +701,150 @@ describe('registerRetentionCommands', () => {
   it('run-now: aborted shows no result toast (not the pruned one)', async () => {
     const { messages } = await runNowWith({ state: 'aborted', pruned_ids: ['a'] });
     expect(messages).toEqual([S.RETENTION_RUN_RUNNING]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Job queue (spec 005, ADR-3) — the three commands that delete or rewrite
+// backup data wait for a running backup instead of overlapping with it.
+// ---------------------------------------------------------------------------
+
+describe('manual clean-up and repair commands run through the job queue', () => {
+  const gcResult = { state: 'swept' as const, deleted: ['a'], kept_count: 2, skipped_age_gate: 0 };
+  const retentionResult = { ran: true, state: 'pruned' as const, pruned_ids: ['s1'], failed_deletes: [] };
+  const rebuildResult = { kept: ['s1'], phantomsRemoved: [], invalidManifests: [] };
+  const dryRunResult = { state: 'no_op_fresh' as const, total_snapshots: 0, would_prune: [], would_keep: [] };
+
+  function setup() {
+    const { plugin, captured } = makePluginStub();
+    const { fn: notify, calls } = makeNotify();
+    const logger = makeLogger();
+    const jobQueue = makeJobQueue();
+    const repair = {
+      rebuildSnapshotIndex: vi.fn(async () => rebuildResult),
+      gcOrphanContent: vi.fn(async (_signal?: AbortSignal) => gcResult),
+      clearGcLock: vi.fn(async () => true),
+    };
+    const retention = {
+      dryRun: vi.fn(async () => dryRunResult),
+      runNow: vi.fn(async (_now?: Date, _signal?: AbortSignal) => retentionResult),
+    };
+    registerRepairCommands({ plugin, jobQueue, repair: repair as never, notify, logger });
+    registerRetentionCommands({ plugin, jobQueue, retention: retention as never, notify, logger });
+    const invoke = (id: string): void => { void captured.byId.get(id)!.callback!(); };
+    return { jobQueue, repair, retention, logger, invoke, messages: () => calls.map((c) => c.message) };
+  }
+
+  const queued = [
+    {
+      name: 'GC orphan content',
+      id: 'archivist-gc-orphan-content',
+      kind: 'gc_manual',
+      running: S.GC_RUNNING,
+      done: S.GC_OK_SWEPT(1, 2, 0),
+      service: (s: ReturnType<typeof setup>) => s.repair.gcOrphanContent,
+    },
+    {
+      name: 'Run retention now',
+      id: 'archivist-retention-run-now',
+      kind: 'retention_manual',
+      running: S.RETENTION_RUN_RUNNING,
+      done: S.RETENTION_RUN_PRUNED(1),
+      service: (s: ReturnType<typeof setup>) => s.retention.runNow,
+    },
+    {
+      name: 'Repair backup index',
+      id: 'archivist-repair-backup-index',
+      kind: 'repair',
+      running: S.REPAIR_INDEX_RUNNING,
+      done: S.REPAIR_INDEX_OK(1, 0, 0),
+      service: (s: ReturnType<typeof setup>) => s.repair.rebuildSnapshotIndex,
+    },
+  ] as const;
+
+  for (const command of queued) {
+    it(`${command.name}: enqueues a ${command.kind} job`, async () => {
+      const s = setup();
+      const kinds = spyOnKinds(s.jobQueue);
+
+      s.invoke(command.id);
+      await vi.waitFor(() => expect(s.messages()).toContain(command.done));
+
+      expect(kinds).toEqual([command.kind]);
+      expect(command.service(s)).toHaveBeenCalledOnce();
+    });
+
+    it(`${command.name}: waits for a running backup, then runs and shows the usual notice`, async () => {
+      const s = setup();
+      const backup = holdQueueWithBackup(s.jobQueue);
+
+      s.invoke(command.id);
+      await settle();
+
+      // The "running" notice is immediate; the service has not been touched.
+      expect(s.messages()).toEqual([command.running]);
+      expect(command.service(s)).not.toHaveBeenCalled();
+
+      await backup.finish();
+      await vi.waitFor(() => expect(s.messages()).toEqual([command.running, command.done]));
+      expect(command.service(s)).toHaveBeenCalledOnce();
+    });
+
+    it(`${command.name}: dropped by a closed queue shows no notice and logs at debug only`, async () => {
+      const s = setup();
+      const backup = holdQueueWithBackup(s.jobQueue);
+
+      s.invoke(command.id);
+      await settle();
+      s.jobQueue.close();
+      await backup.finish();
+      await settle();
+
+      expect(s.messages()).toEqual([command.running]);
+      expect(command.service(s)).not.toHaveBeenCalled();
+      expect(s.logger.warn).not.toHaveBeenCalled();
+      expect(s.logger.error).not.toHaveBeenCalled();
+      expect(s.logger.debug).toHaveBeenCalledWith('job_dropped_queue_closed', { job: command.kind });
+    });
+  }
+
+  it('GC orphan content and Run retention now hand the job signal to the service', async () => {
+    const s = setup();
+
+    s.invoke('archivist-gc-orphan-content');
+    s.invoke('archivist-retention-run-now');
+    await vi.waitFor(() => expect(s.retention.runNow).toHaveBeenCalled());
+
+    expect(s.repair.gcOrphanContent.mock.calls[0][0]).toBeInstanceOf(AbortSignal);
+    expect(s.retention.runNow.mock.calls[0][0]).toBeUndefined();
+    expect(s.retention.runNow.mock.calls[0][1]).toBeInstanceOf(AbortSignal);
+  });
+
+  it('retention dry run is not queued: it runs while a backup holds the queue', async () => {
+    const s = setup();
+    const kinds = spyOnKinds(s.jobQueue);
+    const backup = holdQueueWithBackup(s.jobQueue);
+    kinds.length = 0;
+
+    s.invoke('archivist-retention-dry-run');
+    await vi.waitFor(() => expect(s.messages()).toContain(S.RETENTION_DRY_RUN_NO_SNAPSHOTS));
+
+    expect(s.retention.dryRun).toHaveBeenCalledOnce();
+    expect(kinds).toEqual([]);
+    await backup.finish();
+  });
+
+  it('Clear GC lock is not queued: it runs while a backup holds the queue', async () => {
+    const s = setup();
+    const kinds = spyOnKinds(s.jobQueue);
+    const backup = holdQueueWithBackup(s.jobQueue);
+    kinds.length = 0;
+
+    s.invoke('archivist-clear-gc-lock');
+    await vi.waitFor(() => expect(s.messages()).toContain(S.GC_LOCK_CLEARED));
+
+    expect(s.repair.clearGcLock).toHaveBeenCalledOnce();
+    expect(kinds).toEqual([]);
+    await backup.finish();
   });
 });

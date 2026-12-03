@@ -471,8 +471,10 @@ describe('RepairService.gcOrphanContent', () => {
       logger: makeLogger() as never,
     });
 
-    const result = await repair.gcOrphanContent();
+    const signal = new AbortController().signal;
+    const result = await repair.gcOrphanContent(signal);
     expect(gc.sweep).toHaveBeenCalledOnce();
+    expect(gc.sweep).toHaveBeenCalledWith(signal);
     expect(result.state).toBe('swept');
     expect(result.deleted).toEqual(['blob-1', 'blob-2']);
     expect(result.kept_count).toBe(5);

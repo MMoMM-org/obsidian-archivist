@@ -7,12 +7,19 @@
 //
 // Design: thin adapters over service callbacks. No business logic beyond
 // routing command invocations to the correct handler.
+//
+// Job queue (spec 005, ADR-3): "Repair backup index", "GC orphan content" and
+// "Run retention now" delete or rewrite backup data, so they run through the
+// injected JobQueue and wait for a running backup instead of overlapping with
+// it. The "running" notice still appears at once. "Clear GC lock" and the
+// retention dry run change no backup data and stay unqueued.
 
 import type { Plugin } from 'obsidian';
 import type { SchedulerFSM } from '../services/SchedulerFSM';
 import type { RepairService } from '../services/RepairService';
 import type { RetentionService } from '../services/RetentionService';
 import type { VaultIdentity } from '../services/VaultIdentity';
+import { JobQueueClosedError, type JobKind, type JobQueue } from '../services/JobQueue';
 import type { Logger } from '../infra/Logger';
 import type { NotifyFn } from './NoticeCenter';
 import { S } from './strings';
@@ -127,8 +134,19 @@ export function registerShowHistoryCommand(deps: ShowHistoryCommandDeps): void {
 // reach for these.
 // ---------------------------------------------------------------------------
 
+/**
+ * True when `err` only says the job was dropped because the plugin unloaded
+ * before it could start. Not a failure, and nobody is left to read a toast.
+ */
+function droppedByClosedQueue(logger: Logger, job: JobKind, err: unknown): boolean {
+  if (!(err instanceof JobQueueClosedError)) return false;
+  logger.debug('job_dropped_queue_closed', { job });
+  return true;
+}
+
 export interface RepairCommandsDeps {
   plugin: Pick<Plugin, 'addCommand'>;
+  jobQueue: Pick<JobQueue, 'run'>;
   repair: Pick<RepairService, 'rebuildSnapshotIndex' | 'gcOrphanContent' | 'clearGcLock'>;
   notify: NotifyFn;
   logger: Logger;
@@ -159,7 +177,7 @@ export function registerRepairCommands(deps: RepairCommandsDeps): void {
 async function runRepairIndex(deps: RepairCommandsDeps): Promise<void> {
   deps.notify(S.REPAIR_INDEX_RUNNING, { timeout: 4_000 });
   try {
-    const result = await deps.repair.rebuildSnapshotIndex();
+    const result = await deps.jobQueue.run('repair', () => deps.repair.rebuildSnapshotIndex());
     deps.notify(
       S.REPAIR_INDEX_OK(
         result.kept.length,
@@ -174,6 +192,7 @@ async function runRepairIndex(deps: RepairCommandsDeps): Promise<void> {
       invalid_manifest_count: result.invalidManifests.length,
     });
   } catch (err) {
+    if (droppedByClosedQueue(deps.logger, 'repair', err)) return;
     const msg = err instanceof Error ? err.message : String(err);
     deps.notify(S.REPAIR_INDEX_FAILED(msg), { timeout: 10_000 });
     deps.logger.warn('repair_index_command_failed', { error: err });
@@ -195,7 +214,7 @@ async function runClearGcLock(deps: RepairCommandsDeps): Promise<void> {
 async function runGcOrphanContent(deps: RepairCommandsDeps): Promise<void> {
   deps.notify(S.GC_RUNNING, { timeout: 4_000 });
   try {
-    const result = await deps.repair.gcOrphanContent();
+    const result = await deps.jobQueue.run('gc_manual', (signal) => deps.repair.gcOrphanContent(signal));
     if (result.state === 'swept') {
       deps.notify(
         S.GC_OK_SWEPT(result.deleted.length, result.kept_count, result.skipped_age_gate),
@@ -220,6 +239,7 @@ async function runGcOrphanContent(deps: RepairCommandsDeps): Promise<void> {
       skipped_age_gate: result.skipped_age_gate,
     });
   } catch (err) {
+    if (droppedByClosedQueue(deps.logger, 'gc_manual', err)) return;
     const msg = err instanceof Error ? err.message : String(err);
     deps.notify(S.GC_FAILED(msg), { timeout: 10_000 });
     deps.logger.warn('gc_orphan_content_command_failed', { error: err });
@@ -236,6 +256,7 @@ async function runGcOrphanContent(deps: RepairCommandsDeps): Promise<void> {
 
 export interface RetentionCommandsDeps {
   plugin: Pick<Plugin, 'addCommand'>;
+  jobQueue: Pick<JobQueue, 'run'>;
   retention: Pick<RetentionService, 'dryRun' | 'runNow'>;
   notify: NotifyFn;
   logger: Logger;
@@ -291,7 +312,10 @@ async function runRetentionDryRun(deps: RetentionCommandsDeps): Promise<void> {
 async function runRetentionNow(deps: RetentionCommandsDeps): Promise<void> {
   deps.notify(S.RETENTION_RUN_RUNNING, { timeout: 4_000 });
   try {
-    const result = await deps.retention.runNow();
+    const result = await deps.jobQueue.run(
+      'retention_manual',
+      (signal) => deps.retention.runNow(undefined, signal),
+    );
     // Always log details — power users with diagnostic logging on can see
     // which exact snapshot ids were pruned (or failed) and confirm the run
     // matched their dry-run preview.
@@ -322,6 +346,7 @@ async function runRetentionNow(deps: RetentionCommandsDeps): Promise<void> {
       deps.notify(S.RETENTION_RUN_PRUNED(result.pruned_ids.length), { timeout: 12_000 });
     }
   } catch (err) {
+    if (droppedByClosedQueue(deps.logger, 'retention_manual', err)) return;
     const msg = err instanceof Error ? err.message : String(err);
     deps.notify(S.RETENTION_RUN_FAILED(msg), { timeout: 10_000 });
     deps.logger.warn('retention_run_now_failed', { error: err });
