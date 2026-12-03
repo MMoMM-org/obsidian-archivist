@@ -6,8 +6,8 @@
 |-------|-------|
 | **Created** | 2026-12-03 |
 | **Current Phase** | PLAN |
-| **Decomposition tier** | {{DECOMPOSITION_TIER}} |
-| **Model tier** | {{MODEL_TIER}} |
+| **Decomposition tier** | Incremental |
+| **Model tier** | frontier |
 | **Last Updated** | 2026-12-03 |
 
 ## Documents
@@ -16,7 +16,7 @@
 |----------|--------|-------|
 | requirements.md | completed | Approved 2026-12-03 |
 | solution.md | completed | Approved 2026-12-03, ADR-1..9 |
-| plan/ | pending | |
+| plan/ | in_progress | |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
 
@@ -38,6 +38,8 @@
 | 2026-12-03 | JobQueue module wired in main.ts (ADR-3) | Services stay unaware; no nested locking, no retention→GC deadlock |
 | 2026-12-03 | Chain-limit default 150 (ADR-6) | User chose a cautious step over the recommended 100; schema 1.3 migrates stored 200 → 150 |
 | 2026-12-03 | ADR-4, 5, 7, 8, 9 approved in batch; SDD complete | Recheck after 2nd conflict check; INC candidates = manifest hashes; fallback to upload-all; listFolderMeasured + debug lines; spec 001 ADR-5 correction |
+| 2026-12-03 | Decomposition tier: Incremental | Classifier recommended Incremental (3 must-have features, 26 ACs, 2 new components: JobQueue, BlobInventory). Accepted. |
+| 2026-12-03 | Model tier: frontier | Classifier recommended frontier (novel_pattern=true: device-local JobQueue; high_risks=2; adr_count=9). Accepted. |
 
 ## Context
 
