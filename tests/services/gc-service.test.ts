@@ -11,9 +11,11 @@
 //   8. defensive abort on index read failure → skipped_no_index; lock removed; 0 deletes
 //   9. exactly-threshold lock → strict > means NOT stale → skipped_locked
 //  10. delete failure mid-loop — NetworkError on one delete → loop continues
+//  12. abort (spec 005 ADR-10) — signal checked before each delete; lock still removed
+//  13. readGcLockState — none / fresh / stale with GC's own staleness rule
 
 import { describe, expect, it, vi } from 'vitest';
-import { GCService, type GCServiceDeps } from '../../src/services/GCService';
+import { GCService, readGcLockState, type GCServiceDeps } from '../../src/services/GCService';
 import { PathError, NetworkError, CorruptionError } from '../../src/model/Errors';
 import { gcLockPath, contentFolderPath } from '../../src/util/paths';
 import type { ListFolderEntry } from '../../src/infra/DropboxClient';
@@ -639,6 +641,125 @@ describe('GCService', () => {
       });
       await expect(h.service.sweep()).rejects.toBeInstanceOf(NetworkError);
       expect(h.dropbox.uploadJsonCalls).toHaveLength(0);
+    });
+  });
+
+  describe('12. abortable sweep (spec 005 ADR-10)', () => {
+    const NOW_DATE = new Date('2026-04-24T12:00:00.000Z');
+    const OLD = new Date(NOW_DATE.getTime() - 60 * 60 * 1000).toISOString();
+
+    function orphanHarness(count: number) {
+      const orphans = Array.from({ length: count }, (_, i) => makeContentEntry(makeHash(`orphan${i}`), OLD));
+      const h = makeHarness({
+        contentEntries: orphans,
+        snapshotIndex: makeSnapshotIndex([]),
+        nowDate: NOW_DATE,
+      });
+      return { ...h, orphans };
+    }
+
+    it('stops before the next delete when aborted after the first, returns aborted and removes gc_lock', async () => {
+      const { service, dropbox, orphans } = orphanHarness(5);
+      const controller = new AbortController();
+      const realDelete = dropbox.deleteV2.getMockImplementation();
+      dropbox.deleteV2.mockImplementation(async (path: string) => {
+        await realDelete?.(path);
+        if (path !== GC_LOCK) controller.abort();
+      });
+
+      const result = await service.sweep(controller.signal);
+
+      expect(result.state).toBe('aborted');
+      expect(result.deleted).toEqual([orphans[0].path]);
+      const blobDeletes = dropbox.deleteV2Calls.filter((p) => p !== GC_LOCK);
+      expect(blobDeletes).toEqual([orphans[0].path]);
+      // Lock is still removed so the next sweep is not blocked for 65 minutes.
+      expect(dropbox.deleteV2Calls).toContain(GC_LOCK);
+      expect(dropbox.store.has(GC_LOCK)).toBe(false);
+    });
+
+    it('does nothing on Dropbox when the signal is already aborted', async () => {
+      const { service, dropbox } = orphanHarness(3);
+      const controller = new AbortController();
+      controller.abort();
+
+      const result = await service.sweep(controller.signal);
+
+      expect(result).toEqual({ state: 'aborted', deleted: [], kept_count: 0, skipped_age_gate: 0 });
+      expect(dropbox.callOrder).toEqual([]);
+    });
+
+    it('sweeps fully with a signal that never aborts', async () => {
+      const { service, dropbox } = orphanHarness(3);
+
+      const result = await service.sweep(new AbortController().signal);
+
+      expect(result.state).toBe('swept');
+      expect(result.deleted).toHaveLength(3);
+      expect(dropbox.store.has(GC_LOCK)).toBe(false);
+    });
+
+    it('sweeps fully without a signal', async () => {
+      const { service } = orphanHarness(3);
+
+      const result = await service.sweep();
+
+      expect(result.state).toBe('swept');
+      expect(result.deleted).toHaveLength(3);
+    });
+  });
+
+  describe('13. readGcLockState', () => {
+    const NOW_DATE = new Date('2026-04-24T12:00:00.000Z');
+    const THRESHOLD_MS = 65 * 60 * 1000;
+
+    function lockAged(ageMs: number) {
+      return {
+        schema_version: '1.0',
+        started_at: new Date(NOW_DATE.getTime() - ageMs).toISOString(),
+        device_id: 'other-device',
+      };
+    }
+
+    it('returns none when no lock is listed, without downloading it', async () => {
+      const dropbox = makeFakeDropbox();
+      expect(await readGcLockState(dropbox as never, VAULT_PREFIX, NOW_DATE)).toBe('none');
+      expect(dropbox.downloadJson).not.toHaveBeenCalled();
+    });
+
+    it('returns fresh for a 10-minute-old lock', async () => {
+      const dropbox = makeFakeDropbox({ gcLock: lockAged(10 * 60 * 1000) });
+      expect(await readGcLockState(dropbox as never, VAULT_PREFIX, NOW_DATE)).toBe('fresh');
+    });
+
+    it('returns fresh for a lock exactly 65 minutes old', async () => {
+      const dropbox = makeFakeDropbox({ gcLock: lockAged(THRESHOLD_MS) });
+      expect(await readGcLockState(dropbox as never, VAULT_PREFIX, NOW_DATE)).toBe('fresh');
+    });
+
+    it('returns stale for a lock older than 65 minutes', async () => {
+      const dropbox = makeFakeDropbox({ gcLock: lockAged(THRESHOLD_MS + 1) });
+      expect(await readGcLockState(dropbox as never, VAULT_PREFIX, NOW_DATE)).toBe('stale');
+    });
+
+    it('returns none for a lock GC itself would ignore (schema-invalid)', async () => {
+      const dropbox = makeFakeDropbox({ gcLock: { nope: true } });
+      expect(await readGcLockState(dropbox as never, VAULT_PREFIX, NOW_DATE)).toBe('none');
+    });
+
+    it('returns none when the vault folder does not exist yet', async () => {
+      const dropbox = makeFakeDropbox();
+      dropbox.listFolder.mockImplementationOnce(async () => {
+        throw new PathError('PATH_NOT_FOUND', 'no vault root', false);
+      });
+      expect(await readGcLockState(dropbox as never, VAULT_PREFIX, NOW_DATE)).toBe('none');
+    });
+
+    it('does not write or delete anything', async () => {
+      const dropbox = makeFakeDropbox({ gcLock: lockAged(THRESHOLD_MS + 1) });
+      await readGcLockState(dropbox as never, VAULT_PREFIX, NOW_DATE);
+      expect(dropbox.uploadJson).not.toHaveBeenCalled();
+      expect(dropbox.deleteV2).not.toHaveBeenCalled();
     });
   });
 });

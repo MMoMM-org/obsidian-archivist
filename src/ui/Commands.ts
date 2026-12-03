@@ -203,6 +203,9 @@ async function runGcOrphanContent(deps: RepairCommandsDeps): Promise<void> {
       );
     } else if (result.state === 'skipped_no_index') {
       deps.notify(S.GC_OK_NO_INDEX, { timeout: 10_000 });
+    } else if (result.state === 'aborted') {
+      // Only an abort signal produces this, and that fires on plugin unload —
+      // nobody is left to read a toast. The log line below records it.
     } else {
       // skipped_locked — surface the lock age so the user knows whether to
       // wait or to manually remove a stale lock.
@@ -310,6 +313,9 @@ async function runRetentionNow(deps: RetentionCommandsDeps): Promise<void> {
         S.RETENTION_RUN_ALL_DELETES_FAILED(result.failed_deletes.length),
         { timeout: 12_000 },
       );
+    } else if (result.state === 'aborted') {
+      // Only an abort signal produces this, and that fires on plugin unload —
+      // nobody is left to read a toast. The log line above records it.
     } else {
       // 'pruned' — at least one delete succeeded (some may have failed too,
       // counts in the log distinguish them).

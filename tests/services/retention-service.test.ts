@@ -958,4 +958,95 @@ describe('RetentionService', () => {
       expect(dropbox.deleteV2).not.toHaveBeenCalled();
     });
   });
+
+  describe('abort (spec 005 ADR-10)', () => {
+    const PRUNE_ALL = { always_keep_n: 0, never_prune_window_days: 0, recent_hours: 0, daily_days: 0, monthly_years: 0 };
+
+    function abortHarness(lastRetentionAt: string | null) {
+      const entries = [
+        makeIndexEntry(IDS.F1, '2026-01-01T10:00:00.000Z'),
+        makeIndexEntry(IDS.F2, '2026-01-02T10:00:00.000Z'),
+        makeIndexEntry(IDS.F3, '2026-01-03T10:00:00.000Z'),
+      ];
+      const pluginStore = makeFakePluginStore(
+        makeLocalIndex({ last_retention_at: lastRetentionAt }),
+        makeSettings(PRUNE_ALL),
+      );
+      const snapshotIndexStore = makeFakeSnapshotIndexStore(makeSnapshotIndex(entries));
+      const dropbox = makeFakeDropbox();
+      const triggerGcSweep = vi.fn();
+      const invalidateManifestCache = vi.fn();
+      const svc = makeService({ pluginStore, snapshotIndexStore, dropbox, triggerGcSweep, invalidateManifestCache });
+      const controller = new AbortController();
+      return { svc, pluginStore, snapshotIndexStore, dropbox, triggerGcSweep, invalidateManifestCache, controller };
+    }
+
+    function abortAfterFirstDelete(h: ReturnType<typeof abortHarness>): void {
+      const realDelete = h.dropbox.deleteV2.getMockImplementation();
+      h.dropbox.deleteV2.mockImplementation(async (path: string) => {
+        await realDelete?.(path);
+        h.controller.abort();
+      });
+    }
+
+    it('runNow aborted after the first snapshot delete deletes no more and does not trigger GC', async () => {
+      const h = abortHarness(null);
+      abortAfterFirstDelete(h);
+
+      const result = await h.svc.runNow(NOW, h.controller.signal);
+
+      expect(h.dropbox.deleteV2).toHaveBeenCalledTimes(1);
+      expect(h.snapshotIndexStore.removeCalls).toHaveLength(1);
+      expect(h.triggerGcSweep).not.toHaveBeenCalled();
+      expect(result.ran).toBe(true);
+      expect(result.state).toBe('aborted');
+      expect(result.pruned_ids).toEqual(h.snapshotIndexStore.removeCalls);
+      expect(result.failed_deletes).toEqual([]);
+    });
+
+    it('an aborted run leaves last_retention_at untouched so retention is due again next start', async () => {
+      const h = abortHarness(TWENTY_FIVE_HOURS_AGO.toISOString());
+      abortAfterFirstDelete(h);
+
+      const result = await h.svc.runIfDue(NOW, h.controller.signal);
+
+      expect(result.state).toBe('aborted');
+      expect(h.dropbox.deleteV2).toHaveBeenCalledTimes(1);
+      expect(h.triggerGcSweep).not.toHaveBeenCalled();
+      expect(h.pluginStore.saveIndexCalls).toHaveLength(0);
+    });
+
+    it('an aborted run still invalidates the manifest cache for the snapshot it did prune', async () => {
+      const h = abortHarness(null);
+      abortAfterFirstDelete(h);
+
+      await h.svc.runNow(NOW, h.controller.signal);
+
+      expect(h.invalidateManifestCache).toHaveBeenCalledTimes(1);
+    });
+
+    it('deletes nothing when the signal is already aborted', async () => {
+      const h = abortHarness(null);
+      h.controller.abort();
+
+      const result = await h.svc.runNow(NOW, h.controller.signal);
+
+      expect(result).toEqual({ ran: true, pruned_ids: [], failed_deletes: [], state: 'aborted' });
+      expect(h.dropbox.deleteV2).not.toHaveBeenCalled();
+      expect(h.triggerGcSweep).not.toHaveBeenCalled();
+      expect(h.invalidateManifestCache).not.toHaveBeenCalled();
+      expect(h.pluginStore.saveIndexCalls).toHaveLength(0);
+    });
+
+    it('runs to completion with a signal that never aborts', async () => {
+      const h = abortHarness(null);
+
+      const result = await h.svc.runNow(NOW, h.controller.signal);
+
+      expect(result.state).toBe('pruned');
+      expect(h.dropbox.deleteV2).toHaveBeenCalledTimes(3);
+      expect(h.triggerGcSweep).toHaveBeenCalledTimes(1);
+      expect(h.pluginStore.saveIndexCalls).toHaveLength(1);
+    });
+  });
 });

@@ -11,6 +11,11 @@
 //      - Unreferenced → delete; referenced → keep.
 //   5. Remove gc_lock.
 //
+// Abort (spec 005 ADR-10): sweep(signal) checks the signal before each delete
+// so a sweep running at plugin unload stops instead of deleting alongside the
+// next plugin instance. The lock is still removed; leftover orphans are picked
+// up by the next sweep.
+//
 // References: SDD/ADR-5, SDD/ADR-20, SDD/Risks/ROB-012, ROB-014.
 
 import { CorruptionError, PathError } from '../model/Errors';
@@ -24,7 +29,9 @@ import { gcLockPath, contentFolderPath, vaultRoot } from '../util/paths';
 // Public surface
 // ---------------------------------------------------------------------------
 
-export type GCResultState = 'skipped_locked' | 'skipped_no_index' | 'swept';
+export type GCResultState = 'skipped_locked' | 'skipped_no_index' | 'swept' | 'aborted';
+
+export type GcLockState = 'none' | 'fresh' | 'stale';
 
 export interface GCResult {
   state: GCResultState;
@@ -69,6 +76,86 @@ function isGcLock(v: unknown): v is GcLock {
   return o.schema_version === '1.0' && typeof o.started_at === 'string';
 }
 
+const DEFAULT_MAX_CLOCK_SKEW_MINUTES = 5;
+
+type GcLockInspection =
+  | { state: 'none'; invalid?: string }
+  | { state: 'fresh' | 'stale'; started_at: string; device_id?: string; age_ms: number };
+
+/**
+ * Presence check via list_folder on the vault root (#62). Probing with
+ * files/download answers the normal no-lock case with a 409
+ * path/not_found, which the browser logs to DevTools as an error after
+ * every backup and retention run. list_folder answers 200 either way.
+ * Dropbox paths are case-insensitive and path_display carries a leading
+ * slash, so both are normalised before comparing.
+ */
+async function lockIsListed(dropbox: DropboxClient, vaultPrefix: string): Promise<boolean> {
+  let entries: ListFolderEntry[];
+  try {
+    entries = await dropbox.listFolder(vaultRoot(vaultPrefix));
+  } catch (err) {
+    if (err instanceof PathError && err.code === 'PATH_NOT_FOUND') return false;
+    throw err;
+  }
+  const want = gcLockPath(vaultPrefix).toLowerCase();
+  return entries.some(
+    (e) => e.tag === 'file' && e.path.replace(/^\//, '').toLowerCase() === want,
+  );
+}
+
+/**
+ * The one staleness rule for gc_lock: a lock no older than
+ * 60 + maxClockSkewMinutes minutes is fresh. A missing, vanished or invalid
+ * lock counts as none, because a sweep proceeds past it.
+ */
+async function inspectGcLock(
+  dropbox: DropboxClient,
+  vaultPrefix: string,
+  now: Date,
+  maxClockSkewMinutes: number,
+): Promise<GcLockInspection> {
+  if (!(await lockIsListed(dropbox, vaultPrefix))) return { state: 'none' };
+
+  let raw: unknown;
+  try {
+    raw = await dropbox.downloadJson(gcLockPath(vaultPrefix));
+  } catch (err) {
+    if (err instanceof PathError && err.code === 'PATH_NOT_FOUND') return { state: 'none' };
+    throw err;
+  }
+
+  if (!isGcLock(raw)) return { state: 'none', invalid: 'lock failed schema validation' };
+
+  const startedAtMs = Date.parse(raw.started_at);
+  if (!Number.isFinite(startedAtMs)) {
+    return { state: 'none', invalid: 'started_at is not a valid date' };
+  }
+
+  const thresholdMs = (60 + maxClockSkewMinutes) * 60 * 1000;
+  const ageMs = now.getTime() - startedAtMs;
+  return {
+    state: ageMs <= thresholdMs ? 'fresh' : 'stale',
+    started_at: raw.started_at,
+    device_id: raw.device_id,
+    age_ms: ageMs,
+  };
+}
+
+/**
+ * Read-only view of gc_lock for callers outside GC (spec 005: a backup must
+ * not reuse blobs while a sweep may be deleting them). Uses the staleness rule
+ * of `GCService.sweep` with its default clock skew: fresh means a sweep would
+ * be skipped as locked.
+ */
+export async function readGcLockState(
+  dropbox: DropboxClient,
+  vaultPrefix: string,
+  now: Date,
+): Promise<GcLockState> {
+  return (await inspectGcLock(dropbox, vaultPrefix, now, DEFAULT_MAX_CLOCK_SKEW_MINUTES)).state;
+}
+
 // ---------------------------------------------------------------------------
 // GCService
 // ---------------------------------------------------------------------------
@@ -77,7 +164,7 @@ export class GCService {
   private readonly dropbox: DropboxClient;
   private readonly snapshotIndexStore: SnapshotIndexStore;
   private readonly logger: Logger;
-  private readonly vaultRoot: string;
+  private readonly vaultPrefix: string;
   private readonly lockPath: string;
   private readonly contentFolder: string;
   private readonly resolveDeviceId: () => string | Promise<string>;
@@ -88,16 +175,20 @@ export class GCService {
     this.dropbox = deps.dropbox;
     this.snapshotIndexStore = deps.snapshotIndexStore;
     this.logger = deps.logger;
-    this.vaultRoot = vaultRoot(deps.vaultPrefix);
+    this.vaultPrefix = deps.vaultPrefix;
     this.lockPath = gcLockPath(deps.vaultPrefix);
     this.contentFolder = contentFolderPath(deps.vaultPrefix);
     this.resolveDeviceId =
       typeof deps.deviceId === 'function' ? deps.deviceId : () => deps.deviceId as string;
     this.now = deps.now ?? (() => new Date());
-    this.maxClockSkewMinutes = deps.maxClockSkewMinutes ?? 5;
+    this.maxClockSkewMinutes = deps.maxClockSkewMinutes ?? DEFAULT_MAX_CLOCK_SKEW_MINUTES;
   }
 
-  async sweep(): Promise<GCResult> {
+  async sweep(signal?: AbortSignal): Promise<GCResult> {
+    if (signal?.aborted) {
+      return { state: 'aborted', deleted: [], kept_count: 0, skipped_age_gate: 0 };
+    }
+
     const now = this.now();
 
     const lockCheck = await this.checkExistingLock(now);
@@ -112,7 +203,7 @@ export class GCService {
     await this.dropbox.uploadJson(this.lockPath, lock);
 
     try {
-      return await this.runSweep(now);
+      return await this.runSweep(now, signal);
     } finally {
       await this.removeLock();
     }
@@ -123,71 +214,32 @@ export class GCService {
   // ---------------------------------------------------------------------------
 
   private async checkExistingLock(now: Date): Promise<GCResult | 'proceed'> {
-    if (!(await this.lockIsListed())) return 'proceed';
+    const lock = await inspectGcLock(this.dropbox, this.vaultPrefix, now, this.maxClockSkewMinutes);
 
-    let raw: unknown;
-    try {
-      raw = await this.dropbox.downloadJson(this.lockPath);
-    } catch (err) {
-      if (err instanceof PathError && err.code === 'PATH_NOT_FOUND') return 'proceed';
-      throw err;
-    }
-
-    if (!isGcLock(raw)) {
-      this.logger.warn('gc_lock_invalid', { error: 'lock failed schema validation' });
+    if (lock.state === 'none') {
+      if (lock.invalid !== undefined) this.logger.warn('gc_lock_invalid', { error: lock.invalid });
       return 'proceed';
     }
 
-    const startedAtMs = Date.parse(raw.started_at);
-    if (!Number.isFinite(startedAtMs)) {
-      this.logger.warn('gc_lock_invalid', { error: 'started_at is not a valid date' });
-      return 'proceed';
-    }
-
-    const thresholdMs = (60 + this.maxClockSkewMinutes) * 60 * 1000;
-    const ageMs = now.getTime() - startedAtMs;
-
-    if (ageMs <= thresholdMs) {
+    if (lock.state === 'fresh') {
       return {
         state: 'skipped_locked',
         deleted: [],
         kept_count: 0,
         skipped_age_gate: 0,
-        blocking_lock: { started_at: raw.started_at, device_id: raw.device_id, age_ms: ageMs },
+        blocking_lock: { started_at: lock.started_at, device_id: lock.device_id, age_ms: lock.age_ms },
       };
     }
 
-    this.logger.info('gc_lock_stale', { started_at: raw.started_at, age_ms: ageMs });
+    this.logger.info('gc_lock_stale', { started_at: lock.started_at, age_ms: lock.age_ms });
     return 'proceed';
-  }
-
-  /**
-   * Presence check via list_folder on the vault root (#62). Probing with
-   * files/download answers the normal no-lock case with a 409
-   * path/not_found, which the browser logs to DevTools as an error after
-   * every backup and retention run. list_folder answers 200 either way.
-   * Dropbox paths are case-insensitive and path_display carries a leading
-   * slash, so both are normalised before comparing.
-   */
-  private async lockIsListed(): Promise<boolean> {
-    let entries: ListFolderEntry[];
-    try {
-      entries = await this.dropbox.listFolder(this.vaultRoot);
-    } catch (err) {
-      if (err instanceof PathError && err.code === 'PATH_NOT_FOUND') return false;
-      throw err;
-    }
-    const want = this.lockPath.toLowerCase();
-    return entries.some(
-      (e) => e.tag === 'file' && e.path.replace(/^\//, '').toLowerCase() === want,
-    );
   }
 
   // ---------------------------------------------------------------------------
   // Core sweep (called after lock is written)
   // ---------------------------------------------------------------------------
 
-  private async runSweep(now: Date): Promise<GCResult> {
+  private async runSweep(now: Date, signal?: AbortSignal): Promise<GCResult> {
     // Step A (ROB-012): read index FIRST
     const referenced = await this.buildReferencedSet();
     if (referenced === null) {
@@ -221,6 +273,11 @@ export class GCService {
       if (referenced.has(hash)) {
         kept_count++;
         continue;
+      }
+
+      if (signal?.aborted) {
+        this.logger.info('gc_aborted', { deleted_count: deleted.length });
+        return { state: 'aborted', deleted, kept_count, skipped_age_gate };
       }
 
       try {

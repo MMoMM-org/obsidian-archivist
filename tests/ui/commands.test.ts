@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   registerBackupNowCommand,
   registerRepairCommands,
+  registerRetentionCommands,
   registerVerifyVaultOwnershipCommand,
   registerDiagnosticsCommand,
 } from '../../src/ui/Commands';
@@ -309,7 +310,7 @@ describe('registerRepairCommands', () => {
     | { command: 'rebuild'; result: { kept: string[]; phantomsRemoved: string[]; invalidManifests: string[] } }
     | { command: 'rebuild'; throws: Error }
     | { command: 'gc'; result: {
-        state: 'swept' | 'skipped_locked' | 'skipped_no_index';
+        state: 'swept' | 'skipped_locked' | 'skipped_no_index' | 'aborted';
         deleted?: string[];
         kept_count?: number;
         skipped_age_gate?: number;
@@ -502,6 +503,26 @@ describe('registerRepairCommands', () => {
     expect(calls.some((c) => c.message === S.GC_OK_LOCKED(12))).toBe(true);
   });
 
+  it('gc: aborted shows no result toast (not the locked one) and logs the state', async () => {
+    const { plugin, captured } = makePluginStub();
+    const { fn: notify, calls } = makeNotify();
+    const logger = makeLogger();
+    registerRepairCommands({
+      plugin,
+      repair: makeRepair({ command: 'gc', result: { state: 'aborted', deleted: ['a'] } }) as never,
+      notify,
+      logger,
+    });
+    await captured.byId.get('archivist-gc-orphan-content')!.callback!();
+    await vi.waitFor(() => {
+      expect(logger.info).toHaveBeenCalledWith(
+        'gc_orphan_content_command_done',
+        expect.objectContaining({ state: 'aborted', deleted_count: 1 }),
+      );
+    });
+    expect(calls.map((c) => c.message)).toEqual([S.GC_RUNNING]);
+  });
+
   it('gc: failure surfaces the GC_FAILED toast', async () => {
     const { plugin, captured } = makePluginStub();
     const { fn: notify, calls } = makeNotify();
@@ -581,5 +602,47 @@ describe('registerDiagnosticsCommand (#143)', () => {
 
     cmd.checkCallback!(false);
     expect(onOpen).toHaveBeenCalledOnce();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// registerRetentionCommands — "run retention now" result routing.
+// ---------------------------------------------------------------------------
+
+describe('registerRetentionCommands', () => {
+  async function runNowWith(result: {
+    state: 'pruned' | 'aborted';
+    pruned_ids: string[];
+  }): Promise<{ messages: string[]; logger: Logger }> {
+    const { plugin, captured } = makePluginStub();
+    const { fn: notify, calls } = makeNotify();
+    const logger = makeLogger();
+    registerRetentionCommands({
+      plugin,
+      retention: {
+        dryRun: vi.fn(),
+        runNow: vi.fn(async () => ({ ran: true, failed_deletes: [], ...result })),
+      } as never,
+      notify,
+      logger,
+    });
+    await captured.byId.get('archivist-retention-run-now')!.callback!();
+    await vi.waitFor(() => {
+      expect(logger.info).toHaveBeenCalledWith(
+        'retention_run_now_completed',
+        expect.objectContaining({ state: result.state }),
+      );
+    });
+    return { messages: calls.map((c) => c.message), logger };
+  }
+
+  it('run-now: pruned surfaces the pruned toast', async () => {
+    const { messages } = await runNowWith({ state: 'pruned', pruned_ids: ['a', 'b'] });
+    expect(messages).toEqual([S.RETENTION_RUN_RUNNING, S.RETENTION_RUN_PRUNED(2)]);
+  });
+
+  it('run-now: aborted shows no result toast (not the pruned one)', async () => {
+    const { messages } = await runNowWith({ state: 'aborted', pruned_ids: ['a'] });
+    expect(messages).toEqual([S.RETENTION_RUN_RUNNING]);
   });
 });
