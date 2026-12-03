@@ -1004,6 +1004,21 @@ describe('RetentionService', () => {
       expect(result.failed_deletes).toEqual([]);
     });
 
+    it('runIfDue passes the signal on: aborted after the first snapshot delete deletes no more and does not trigger GC', async () => {
+      const h = abortHarness(TWENTY_FIVE_HOURS_AGO.toISOString());
+      abortAfterFirstDelete(h);
+
+      const result = await h.svc.runIfDue(NOW, h.controller.signal);
+
+      expect(h.dropbox.deleteV2).toHaveBeenCalledTimes(1);
+      expect(h.snapshotIndexStore.removeCalls).toHaveLength(1);
+      expect(h.triggerGcSweep).not.toHaveBeenCalled();
+      expect(result.ran).toBe(true);
+      expect(result.state).toBe('aborted');
+      expect(result.pruned_ids).toEqual(h.snapshotIndexStore.removeCalls);
+      expect(result.failed_deletes).toEqual([]);
+    });
+
     it('an aborted run leaves last_retention_at untouched so retention is due again next start', async () => {
       const h = abortHarness(TWENTY_FIVE_HOURS_AGO.toISOString());
       abortAfterFirstDelete(h);

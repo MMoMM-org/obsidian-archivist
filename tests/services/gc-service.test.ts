@@ -16,7 +16,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { GCService, readGcLockState, type GCServiceDeps } from '../../src/services/GCService';
-import { PathError, NetworkError, CorruptionError } from '../../src/model/Errors';
+import { PathError, NetworkError, RateLimitError, CorruptionError } from '../../src/model/Errors';
 import { gcLockPath, contentFolderPath } from '../../src/util/paths';
 import type { ListFolderEntry } from '../../src/infra/DropboxClient';
 import type { SnapshotIndex } from '../../src/model/SnapshotIndex';
@@ -753,6 +753,39 @@ describe('GCService', () => {
         throw new PathError('PATH_NOT_FOUND', 'no vault root', false);
       });
       expect(await readGcLockState(dropbox as never, VAULT_PREFIX, NOW_DATE)).toBe('none');
+    });
+
+    // A caller refuses to commit a backup only on 'fresh'. An unreadable lock
+    // must therefore surface as an error, never as 'none'.
+    it('rejects with the listing error when listFolder fails for another reason than a missing folder', async () => {
+      const dropbox = makeFakeDropbox({ gcLock: lockAged(10 * 60 * 1000) });
+      const listingError = new NetworkError('NETWORK_ERROR', 'offline', true);
+      dropbox.listFolder.mockImplementationOnce(async () => {
+        throw listingError;
+      });
+
+      await expect(readGcLockState(dropbox as never, VAULT_PREFIX, NOW_DATE)).rejects.toBe(listingError);
+      expect(dropbox.downloadJson).not.toHaveBeenCalled();
+    });
+
+    it('rejects with the download error when the listed lock cannot be downloaded', async () => {
+      const dropbox = makeFakeDropbox({ gcLock: lockAged(10 * 60 * 1000) });
+      const downloadError = new RateLimitError('RATE_LIMITED', 'slow down', 30);
+      dropbox.downloadJson.mockImplementationOnce(async () => {
+        throw downloadError;
+      });
+
+      await expect(readGcLockState(dropbox as never, VAULT_PREFIX, NOW_DATE)).rejects.toBe(downloadError);
+    });
+
+    it('returns none when the lock vanishes between the listing and the download', async () => {
+      const dropbox = makeFakeDropbox({ gcLock: lockAged(10 * 60 * 1000) });
+      dropbox.downloadJson.mockImplementationOnce(async () => {
+        throw new PathError('PATH_NOT_FOUND', 'lock released', false);
+      });
+
+      expect(await readGcLockState(dropbox as never, VAULT_PREFIX, NOW_DATE)).toBe('none');
+      expect(dropbox.downloadJson).toHaveBeenCalledWith(GC_LOCK);
     });
 
     it('does not write or delete anything', async () => {
