@@ -1,6 +1,6 @@
 ---
 title: "Phase 2: Abortable clean-up, blob inventory and backup reuse"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 2
 ---
