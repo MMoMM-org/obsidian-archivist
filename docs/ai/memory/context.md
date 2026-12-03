@@ -2,7 +2,9 @@
 
 <!-- reconciled 2026-11-27 (#68) — replaces the 2026-04-23..28 snapshot -->
 
-## Current state (2026-12-02)
+## Current state (2026-12-03)
+
+- **Spec 005 (`docs/XDD/specs/005-full-blob-reuse/`, #178) in implementation** on `feat/178-full-blob-reuse` (pushed, no PR yet). Phases 1–3 done (JobQueue, BlobInventory + re-check, abortable GC/retention, chain-limit default 150 / settings 1.3, queue wiring in main.ts); **paused before phase 4** (docs, `tests/integration/blob-reuse.test.ts` incl. the PRD F2 AC3 case, spec 001 ADR-5 correction). Resume: `/implement 005`. Deferred: GCService↔BlobInventory import cycle, duplicated closed-queue check, main.ts 1729 / BackupService.ts 1256 lines (#181).
 
 - Latest release **0.15.3**, listed in the official community plugin registry.
 - **Spec 004 (`docs/XDD/specs/004-chain-depth-cap/`) is Ready** on branch `spec/146-chain-depth-cap`: covers #146 (chain-limit FULL, length ≠ damage, listing-based start-up check) and the remaining #141 diagnostics + privacy-safe `backup_failed`. Incremental tier, model tier hard. All 4 phases implemented (2026-12-02), spec Implemented; next: PR for review. Follow-ups: other pre-existing log lines with `err.message` (oauth_callback_failed, gc_sweep_failed, vault_id_adoption_failed, diagnostics_command_failed, vault_meta_corrupt_surfaced); SchedulerFSM.ts (671 LOC) and BackupService.ts (~1150 LOC) over the size guideline.
