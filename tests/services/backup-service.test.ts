@@ -3532,6 +3532,41 @@ describe('BackupService — blob reuse and pre-commit re-check (spec 005)', () =
     expect(recordCommitted).not.toHaveBeenCalled();
   });
 
+  // --- BLOB_BYTES_MISSING guard ---
+
+  const GHOST_HASH = 'f'.repeat(64);
+
+  it.each([
+    {
+      path: 'plan() asks to upload',
+      fake: (h: ReturnType<typeof makeReuseHarness>) =>
+        vi.spyOn(h.inventory, 'plan').mockImplementation(async (_kind, candidates) => ({
+          toUpload: new Set([GHOST_HASH]),
+          reused: new Set(candidates),
+          fallback: false,
+        })),
+    },
+    {
+      path: 'recheck() reports missing',
+      fake: (h: ReturnType<typeof makeReuseHarness>) =>
+        vi.spyOn(h.inventory, 'recheck').mockResolvedValue(new Set([GHOST_HASH])),
+    },
+  ])('a hash that $path but no file read this run has: the run fails with BLOB_BYTES_MISSING and commits nothing', async ({ fake }) => {
+    const h = await makePrimedHarness(makeVaultFiles(3));
+    const before = h.committedState();
+    const recordCommitted = vi.spyOn(h.inventory, 'recordCommitted');
+    const fakeCall = fake(h);
+
+    const thrown = await h.service.runFull().catch((e: unknown) => e);
+
+    expect(fakeCall).toHaveBeenCalledTimes(1);
+    expect(thrown).toMatchObject({ code: 'BLOB_BYTES_MISSING', retryable: false });
+    expect(h.committedState()).toEqual(before);
+    expect(h.events.filter((e) => COMMIT_EVENTS.slice(1).includes(e))).toEqual([]);
+    expect(h.uploads()).toEqual([]);
+    expect(recordCommitted).not.toHaveBeenCalled();
+  });
+
   // --- logs and progress ---
 
   it('FULL: backup_blobs_planned and full_committed carry the counts, the uploading total is the upload count, nothing new at default level', async () => {

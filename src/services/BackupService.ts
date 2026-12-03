@@ -892,9 +892,10 @@ export class BackupService {
     // longer ago than GC's age gate is no longer protected by it. Upload what
     // is missing; the re-check throws while another device is sweeping, and
     // then nothing is committed. A short run that reused nothing needs none.
-    const needsRecheck =
-      reusedHashes.size > 0 || this.nowMs() - runStartedAtMs >= GC_AGE_GATE_MS;
-    if (this.blobInventory !== null && needsRecheck) {
+    if (
+      this.blobInventory !== null &&
+      (reusedHashes.size > 0 || this.nowMs() - runStartedAtMs >= GC_AGE_GATE_MS)
+    ) {
       const missing = await this.blobInventory.recheck(new Set(snapshotHashes));
       if (missing.size > 0) await this.uploadBlobs(pickBlobs(fileBytes, missing), parallelism);
     }
