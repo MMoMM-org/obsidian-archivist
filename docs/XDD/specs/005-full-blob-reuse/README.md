@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-03 |
-| **Current Phase** | SDD |
+| **Current Phase** | PLAN |
 | **Decomposition tier** | {{DECOMPOSITION_TIER}} |
 | **Model tier** | {{MODEL_TIER}} |
 | **Last Updated** | 2026-12-03 |
@@ -15,7 +15,7 @@
 | Document | Status | Notes |
 |----------|--------|-------|
 | requirements.md | completed | Approved 2026-12-03 |
-| solution.md | in_progress | |
+| solution.md | completed | Approved 2026-12-03, ADR-1..9 |
 | plan/ | pending | |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
@@ -34,6 +34,10 @@
 | 2026-12-03 | Race guard = local mutex (backup, retention, GC, manual retention/GC commands) + pre-commit recheck of skipped hashes | Research found the race real on one device: retention starts un-awaited after a backup (`main.ts:777`), GC age gate (5 min) never covers old skipped blobs; also fixes today's race for FULLs > 5 min. Recheck covers other devices |
 | 2026-12-03 | Scope adds: INC uses the skip set too; correct spec 001 ADR-5; lower chain-limit default (value decided in SDD) | User choice; INC today re-uploads renames and restored content |
 | 2026-12-03 | PRD approved; transition to SDD | Manual retention/GC commands wait during a backup; installs still on chain limit 200 move to the new default, custom values kept; KPI FULL < 5 min on Privat-Test with <= 5% new content |
+| 2026-12-03 | Inventory as in-memory cache (ADR-2) | Refreshed per FULL, lazy for first INC, extended by local commits, invalidated after local retention/GC; INCs need no extra requests |
+| 2026-12-03 | JobQueue module wired in main.ts (ADR-3) | Services stay unaware; no nested locking, no retention→GC deadlock |
+| 2026-12-03 | Chain-limit default 150 (ADR-6) | User chose a cautious step over the recommended 100; schema 1.3 migrates stored 200 → 150 |
+| 2026-12-03 | ADR-4, 5, 7, 8, 9 approved in batch; SDD complete | Recheck after 2nd conflict check; INC candidates = manifest hashes; fallback to upload-all; listFolderMeasured + debug lines; spec 001 ADR-5 correction |
 
 ## Context
 
