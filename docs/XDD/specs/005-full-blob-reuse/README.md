@@ -60,3 +60,4 @@ Branch: `spec/178-full-blob-reuse`.
 
 ---
 *This file is managed by the xdd-meta skill.*
+| 2026-12-03 | Phase 1 drift: glossary fixed, rest deferred | SDD glossary gained 'repair'; duplicate 64-hex regex (BlobInventory vs util/paths) and 1.1→1.2 migration filling the current default kept (both correct); stale 200 in docs/configuration.md + architecture-overview.md handled in phase 4 |

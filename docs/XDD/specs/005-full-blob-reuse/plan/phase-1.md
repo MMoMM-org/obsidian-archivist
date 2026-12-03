@@ -1,6 +1,6 @@
 ---
 title: "Phase 1: Building blocks"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 1
 ---
@@ -36,7 +36,7 @@ phase: 1
 
 Creates the job queue, the measured listing and inventory helpers, and the new chain-limit default.
 
-- [ ] **T1.1 JobQueue module** `[activity: backend-domain]` `[parallel: true]`
+- [x] **T1.1 JobQueue module** `[activity: backend-domain]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/Internal API Changes — JobQueue]` `[ref: SDD/ADR-3]` `[ref: SDD/Error Handling]`; `src/services/MaintenanceScheduler.ts` (abort-on-unload pattern)
   2. Test (`tests/services/job-queue.test.ts`):
@@ -48,11 +48,11 @@ Creates the job queue, the measured listing and inventory helpers, and the new c
   3. Implement: `src/services/JobQueue.ts` — `JobKind`, `JobQueue.run/close`, `JobQueueClosedError` (extends `ArchivistError`, not retryable), `WAIT_INFO_THRESHOLD_MS`; file-level comment explaining why the queue exists (spec 005, ADR-3), the "never await a job from a job" rule and the no-timeout choice
   4. Validate: unit tests green; typecheck; lint
   5. Success:
-     - [ ] Jobs never overlap and keep FIFO order `[ref: PRD/F2 AC1, AC2, AC3]`
-     - [ ] Close aborts and drops `[ref: PRD/F2 AC8]`
-     - [ ] Waits are logged as specified `[ref: PRD/F5 AC4, AC5, AC6]`
+     - [x] Jobs never overlap and keep FIFO order `[ref: PRD/F2 AC1, AC2, AC3]`
+     - [x] Close aborts and drops `[ref: PRD/F2 AC8]`
+     - [x] Waits are logged as specified `[ref: PRD/F5 AC4, AC5, AC6]`
 
-- [ ] **T1.2 Measured listing, proxy forwarder, inventory helpers** `[activity: backend-integration]` `[parallel: true]`
+- [x] **T1.2 Measured listing, proxy forwarder, inventory helpers** `[activity: backend-integration]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/Internal API Changes — blob-inventory helpers, DropboxClient]` `[ref: SDD/Implementation Gotchas]`; `tests/services/gc-service.test.ts`, `tests/integration/dropbox-client.pagination.test.ts`, `tests/integration/_harness.ts` (fake Dropbox L117)
   2. Test:
@@ -63,10 +63,10 @@ Creates the job queue, the measured listing and inventory helpers, and the new c
   3. Implement: `src/infra/DropboxClient.ts` — `listFolderMeasured`, `listFolder` delegates; `src/main.ts` — forwarder in `LazyDropboxProxy`; `tests/integration/_harness.ts` fake gains `listFolderMeasured`; `src/services/BlobInventory.ts` — exported `referencedHashes`, `listStoredBlobs`, `planUploads`, `StoredBlob` (class follows in T2.2); `src/services/GCService.ts` — use `referencedHashes` (no other change)
   4. Validate: GC, Dropbox client, lifecycle and helper tests green; typecheck; lint
   5. Success:
-     - [ ] One definition of "referenced" shared by GC and the inventory `[ref: SDD/Components]`
-     - [ ] Listing cost is measurable and reachable through the proxy `[ref: PRD/F5 AC2]`
+     - [x] One definition of "referenced" shared by GC and the inventory `[ref: SDD/Components]`
+     - [x] Listing cost is measurable and reachable through the proxy `[ref: PRD/F5 AC2]`
 
-- [ ] **T1.3 Chain-limit default 150 (settings schema 1.3)** `[activity: domain-modeling]` `[parallel: true]`
+- [x] **T1.3 Chain-limit default 150 (settings schema 1.3)** `[activity: domain-modeling]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/Data Storage Changes]` `[ref: SDD/ADR-6]`; spec 004 T1.1 (same migration pattern); tests that assert the default or schema `1.2`: `tests/model/settings.test.ts` (incl. the simulated-bump engine test with `known = ['1.0','1.1','1.2']` L87-104 and the `'1.2'` assertions L258-287), `tests/ui/settings-tab.integration.test.ts`, `tests/ui/settings-backup-schedule.test.ts`, `tests/infra/plugin-store.test.ts`, `tests/integration/chain-limit.test.ts`; `tests/services/backup-service.test.ts` only has a comment mentioning 200 (L267)
   2. Test (`tests/model/settings.test.ts`):
@@ -78,10 +78,10 @@ Creates the job queue, the measured listing and inventory helpers, and the new c
   3. Implement: `src/model/Settings.ts` — `'1.3'` in the schema union and `KNOWN_VERSIONS`, `CHAIN_LIMIT_DEFAULT = 150`, migration 1.2 → 1.3
   4. Validate: full suite green (other tests may assume the old default); typecheck
   5. Success:
-     - [ ] New installs get 150 `[ref: PRD/F4 AC1]`
-     - [ ] Old default moves to 150, custom values stay `[ref: PRD/F4 AC2, AC3]`
-     - [ ] Description unchanged and pinned `[ref: PRD/F4 AC4]`
+     - [x] New installs get 150 `[ref: PRD/F4 AC1]`
+     - [x] Old default moves to 150, custom values stay `[ref: PRD/F4 AC2, AC3]`
+     - [x] Description unchanged and pinned `[ref: PRD/F4 AC4]`
 
-- [ ] **T1.4 Phase validation** `[activity: validate]`
+- [x] **T1.4 Phase validation** `[activity: validate]`
 
   - `npm test`, `npm run typecheck`, `npm run lint` green; no behaviour change outside the settings default (GC tests unchanged).

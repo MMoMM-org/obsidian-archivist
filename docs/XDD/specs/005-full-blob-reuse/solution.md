@@ -769,4 +769,4 @@ Not applicable.
 | Term | Definition | Context |
 |------|------------|---------|
 | `list_folder` / `list_folder/continue` | Dropbox paginated folder listing | DropboxClient.listFolderMeasured |
-| `JobKind` | `'backup' \| 'retention' \| 'retention_manual' \| 'gc' \| 'gc_manual'` | JobQueue |
+| `JobKind` | `'backup' \| 'retention' \| 'retention_manual' \| 'gc' \| 'gc_manual' \| 'repair'` | JobQueue |
