@@ -325,7 +325,7 @@ describe('renderBackupSchedule — chain limit field (F2)', () => {
     expect(field.key).toBe('schedule.chain_limit_incs');
     expect(field.description).toBe(S.SETTINGS_CHAIN_LIMIT_DESC(CHAIN_LIMIT_MIN, CHAIN_LIMIT_MAX));
     expect(field.value).toBe(CHAIN_LIMIT_DEFAULT);
-    expect(field.value).toBe(200);
+    expect(field.value).toBe(150);
     expect(field.min).toBe(CHAIN_LIMIT_MIN);
     expect(field.max).toBe(CHAIN_LIMIT_MAX);
   });

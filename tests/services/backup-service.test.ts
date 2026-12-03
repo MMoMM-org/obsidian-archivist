@@ -264,7 +264,7 @@ function makeHarness(
      * check walks link by link with downloads, as the older tests expect.
      */
     listSnapshotEntries?: () => Promise<SnapshotIndexEntry[]>;
-    /** schedule.chain_limit_incs; defaults to DEFAULT_SETTINGS (200). */
+    /** schedule.chain_limit_incs; defaults to DEFAULT_SETTINGS (150). */
     chainLimit?: number;
     onChainCorruptionDetected?: BackupServiceDeps['onChainCorruptionDetected'];
     progress?: BackupServiceDeps['progress'];
