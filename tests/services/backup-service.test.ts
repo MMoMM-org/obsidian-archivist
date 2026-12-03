@@ -20,7 +20,9 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { BackupService, type BackupServiceDeps } from '../../src/services/BackupService';
-import { ConflictError, CorruptionError } from '../../src/model/Errors';
+import { BlobInventory } from '../../src/services/BlobInventory';
+import { GC_AGE_GATE_MS } from '../../src/services/GCService';
+import { ConflictError, CorruptionError, NetworkError } from '../../src/model/Errors';
 import type { Logger } from '../../src/infra/Logger';
 import type { PluginSettings } from '../../src/model/Settings';
 import { DEFAULT_SETTINGS } from '../../src/model/Settings';
@@ -29,7 +31,7 @@ import { emptyLocalIndex } from '../../src/model/Index';
 import type { EventQueue, QueueEntry } from '../../src/model/QueueEntry';
 import { emptyEventQueue } from '../../src/model/QueueEntry';
 import type { SnapshotIndexEntry } from '../../src/model/SnapshotIndex';
-import { headPath, snapshotIndexPath } from '../../src/util/paths';
+import { contentFolderPath, contentPath, gcLockPath, headPath, snapshotIndexPath } from '../../src/util/paths';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -269,6 +271,10 @@ function makeHarness(
     onChainCorruptionDetected?: BackupServiceDeps['onChainCorruptionDetected'];
     progress?: BackupServiceDeps['progress'];
     onRunKindResolved?: BackupServiceDeps['onRunKindResolved'];
+    /** Reuse inventory (spec 005). Absent → every blob is uploaded, as before. */
+    blobInventory?: BlobInventory;
+    /** Millisecond clock for the re-check trigger (spec 005). */
+    nowMs?: () => number;
   } = {},
 ) {
   const dropbox = opts.dropbox ?? makeFakeDropbox();
@@ -349,6 +355,8 @@ function makeHarness(
     ...(opts.onChainCorruptionDetected ? { onChainCorruptionDetected: opts.onChainCorruptionDetected } : {}),
     ...(opts.progress ? { progress: opts.progress } : {}),
     ...(opts.onRunKindResolved ? { onRunKindResolved: opts.onRunKindResolved } : {}),
+    ...(opts.blobInventory ? { blobInventory: opts.blobInventory } : {}),
+    ...(opts.nowMs ? { nowMs: opts.nowMs } : {}),
   };
 
   return {
@@ -3013,6 +3021,7 @@ describe('BackupService — effective run kind and FULL lifecycle (spec 004)', (
       snapshot_id: result.committed?.manifest.id,
       file_count: 3,
       blob_count: 3,
+      reused_count: 0,
       ms: expect.any(Number),
     }]);
     expect(debugPayloads(logger, 'full_failed')).toEqual([]);
@@ -3154,5 +3163,415 @@ describe('BackupService — snapshot id collision guard (#164)', () => {
     await expect(service.runFull()).rejects.toThrow(/Snapshot id .* is already taken/);
     expect(getManifestPaths(dropbox.store)).toHaveLength(before);
     expect(sleep).toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Spec 005 (#178): blob reuse and the pre-commit re-check
+// ---------------------------------------------------------------------------
+
+describe('BackupService — blob reuse and pre-commit re-check (spec 005)', () => {
+  const CONTENT_FOLDER = contentFolderPath(VAULT_PREFIX);
+  const GC_LOCK_PATH = gcLockPath(VAULT_PREFIX);
+  const START_MS = Date.parse('2026-04-24T10:00:00.000Z');
+  const HOUR_MS = 60 * 60 * 1000;
+  const text = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+  async function blobPath(content: string): Promise<string> {
+    return contentPath(VAULT_PREFIX, await fakeHasher(text(content)));
+  }
+
+  /**
+   * BackupService with a real BlobInventory over one fake Dropbox. `events`
+   * records the observable order of a run: verify (conflict check), list
+   * (content/ listing), upload:<path>, manifest, index, head.
+   */
+  function makeReuseHarness(vaultFiles: Map<string, Uint8Array>, opts: { withInventory?: boolean } = {}) {
+    const clock = { ms: START_MS };
+    const events: string[] = [];
+    const phases: Array<[string, number]> = [];
+    const hooks: {
+      /** Runs before the n-th content/ listing of the current run (1-based). */
+      onListing: ((n: number) => void) | null;
+      onUpload: (() => void) | null;
+    } = { onListing: null, onUpload: null };
+    let listingsThisRun = 0;
+
+    const base = makeFakeDropbox();
+    const list = (dir: string) =>
+      Array.from(base.store.keys())
+        .filter((k) => k.startsWith(`${dir}/`))
+        .map((path) => ({ path, tag: 'file' as const }));
+    const dropbox = Object.assign(base, {
+      // Vault-root listing: how the re-check finds out whether a gc_lock exists.
+      listFolder: vi.fn(async (dir: string) => list(dir)),
+      listFolderMeasured: vi.fn(async (dir: string) => {
+        expect(dir).toBe(CONTENT_FOLDER);
+        events.push('list');
+        hooks.onListing?.(++listingsThisRun);
+        return { entries: list(dir), requests: 1 };
+      }),
+    });
+    dropbox.uploadLarge.mockImplementation(async (path: string, bytes: Uint8Array) => {
+      events.push(`upload:${path}`);
+      hooks.onUpload?.();
+      dropbox.store.set(path, bytes);
+    });
+    dropbox.uploadJson.mockImplementation(async (path: string, value: unknown) => {
+      events.push(path === HEAD_PATH ? 'head' : path.includes('/snapshots/') ? 'manifest' : 'json');
+      dropbox.store.set(path, JSON.parse(JSON.stringify(value)));
+    });
+
+    const fakeIndexStore = makeFakeSnapshotIndexStore(dropbox);
+    const appendToStore = fakeIndexStore.append.getMockImplementation();
+    fakeIndexStore.append.mockImplementation(async (entry: unknown) => {
+      events.push('index');
+      await appendToStore?.(entry);
+    });
+    const snapshotIndexStore = Object.assign(fakeIndexStore, {
+      read: vi.fn(async () => dropbox.store.get(SNAPSHOT_INDEX_PATH) ?? null),
+    });
+
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    const inventory = new BlobInventory({
+      dropbox: dropbox as never,
+      snapshotIndexStore: snapshotIndexStore as never,
+      vaultPrefix: VAULT_PREFIX,
+      logger,
+      now: () => clock.ms,
+    });
+
+    const harness = makeHarness(vaultFiles, {
+      dropbox,
+      snapshotIndexStore,
+      logger,
+      now: () => new Date(clock.ms).toISOString(),
+      nowMs: () => clock.ms,
+      progress: {
+        start: () => {},
+        setPhase: (phase, total) => { phases.push([phase, total]); },
+        advance: () => {},
+        end: () => {},
+      },
+      ...(opts.withInventory === false ? {} : { blobInventory: inventory }),
+    });
+    harness.coordinator.verifyNoConflict.mockImplementation(async () => { events.push('verify'); });
+
+    return {
+      ...harness,
+      dropbox,
+      snapshotIndexStore,
+      inventory,
+      logger,
+      clock,
+      events,
+      phases,
+      hooks,
+      uploads: (): string[] => events.filter((e) => e.startsWith('upload:')).map((e) => e.slice('upload:'.length)),
+      debugPayloads: (event: string): unknown[] =>
+        logger.debug.mock.calls.filter((c) => c[0] === event).map((c) => c[1]),
+      /** Moves the clock an hour on and forgets what the previous run recorded. */
+      nextRun: (): void => {
+        clock.ms += HOUR_MS;
+        events.length = 0;
+        phases.length = 0;
+        listingsThisRun = 0;
+        for (const fn of Object.values(logger)) fn.mockClear();
+      },
+      runInc: (paths: string[]) => {
+        harness.pluginStore.setQueue({
+          ...emptyEventQueue(),
+          entries: paths.map((path) =>
+            makeEntry({ type: 'modify', path, observed_at: new Date(clock.ms - 1000).toISOString() }),
+          ),
+        });
+        return harness.service.runIncremental();
+      },
+      /** What a commit changes on Dropbox and locally. */
+      committedState: () => ({
+        manifests: getManifestPaths(dropbox.store).length,
+        indexed: (dropbox.store.get(SNAPSHOT_INDEX_PATH) as { snapshots: unknown[] } | undefined)?.snapshots.length ?? 0,
+        head: JSON.stringify(dropbox.store.get(HEAD_PATH)),
+        localFull: harness.pluginStore.getIndex().last_full_snapshot_id,
+        localInc: harness.pluginStore.getIndex().last_inc_snapshot_id,
+      }),
+    };
+  }
+
+  /** A harness whose first FULL is committed; the next run starts an hour later. */
+  async function makePrimedHarness(vaultFiles: Map<string, Uint8Array>, opts: { withInventory?: boolean } = {}) {
+    const h = makeReuseHarness(vaultFiles, opts);
+    await h.service.runFull();
+    h.nextRun();
+    return h;
+  }
+
+  const COMMIT_EVENTS = ['verify', 'manifest', 'index', 'head'];
+
+  // --- FULL ---
+
+  it('a FULL whose blobs are all reusable uploads nothing and commits every file; three new hashes upload exactly those three', async () => {
+    const files = makeVaultFiles(5);
+    const h = await makePrimedHarness(files);
+
+    const second = await h.service.runFull();
+
+    expect(h.uploads()).toEqual([]);
+    expect(Object.keys(second.committed?.manifest.files ?? {})).toHaveLength(5);
+    expect(second.committed?.entry.blob_hashes).toHaveLength(5);
+
+    h.nextRun();
+    const added = ['x', 'y', 'z'];
+    for (const n of added) files.set(`notes/new-${n}.md`, text(`new-${n}`));
+
+    const third = await h.service.runFull();
+
+    const expected = await Promise.all(added.map((n) => blobPath(`new-${n}`)));
+    expect(h.uploads().sort()).toEqual(expected.sort());
+    expect(Object.keys(third.committed?.manifest.files ?? {})).toHaveLength(8);
+  });
+
+  it('without a blobInventory a FULL uploads every unique blob again and never lists content/', async () => {
+    const h = await makePrimedHarness(makeVaultFiles(5), { withInventory: false });
+
+    await h.service.runFull();
+
+    expect(h.uploads()).toHaveLength(5);
+    expect(h.dropbox.listFolderMeasured).not.toHaveBeenCalled();
+    expect(h.events).toEqual(['verify', ...h.uploads().map((p) => `upload:${p}`), ...COMMIT_EVENTS]);
+  });
+
+  // --- INC ---
+
+  it('an INC with a copied file reuses the stored blob and still lists the file', async () => {
+    const files = makeVaultFiles(3);
+    const h = await makePrimedHarness(files);
+    files.set('notes/copy.md', text('file-0'));
+
+    const result = await h.runInc(['notes/copy.md']);
+
+    expect(h.uploads()).toEqual([]);
+    expect(Object.keys(result.committed?.manifest.files ?? {})).toEqual(['notes/copy.md']);
+  });
+
+  it('an INC uploads a new hash, and a later revert to a stored hash uploads nothing', async () => {
+    const files = new Map([['notes/a.md', text('v1')], ['notes/b.md', text('other')]]);
+    const h = await makePrimedHarness(files);
+
+    files.set('notes/a.md', text('v2'));
+    await h.runInc(['notes/a.md']);
+    expect(h.uploads()).toEqual([await blobPath('v2')]);
+
+    h.nextRun();
+    files.set('notes/a.md', text('v1'));
+    const reverted = await h.runInc(['notes/a.md']);
+
+    expect(h.uploads()).toEqual([]);
+    expect(Object.keys(reverted.committed?.manifest.files ?? {})).toEqual(['notes/a.md']);
+  });
+
+  it.each([{ withInventory: true }, { withInventory: false }])(
+    'an INC does not upload a queued file whose hash did not change when another file changed (withInventory: $withInventory)',
+    async ({ withInventory }) => {
+      const files = makeVaultFiles(3);
+      const h = await makePrimedHarness(files, { withInventory });
+      files.set('notes/file-2.md', text('file-2 edited'));
+
+      const result = await h.runInc(['notes/file-0.md', 'notes/file-2.md']);
+
+      expect(h.uploads()).toEqual([await blobPath('file-2 edited')]);
+      expect(h.phases).toContainEqual(['uploading', 1]);
+      expect(Object.keys(result.committed?.manifest.files ?? {})).toEqual(['notes/file-2.md']);
+    },
+  );
+
+  // --- re-check: missing blobs ---
+
+  it('re-check: a reused blob that vanished is uploaded after step 1 and before the second conflict check', async () => {
+    const h = await makePrimedHarness(makeVaultFiles(3));
+    const vanished = await blobPath('file-0');
+    h.hooks.onListing = (n) => { if (n === 2) h.dropbox.store.delete(vanished); };
+
+    await h.service.runFull();
+
+    // list #1 is the plan, list #2 the re-check.
+    expect(h.events).toEqual(['verify', 'list', 'list', `upload:${vanished}`, ...COMMIT_EVENTS]);
+    expect(h.dropbox.store.has(vanished)).toBe(true);
+  });
+
+  it('re-check: a blob uploaded this run that vanished is uploaded again before the manifest', async () => {
+    const files = makeVaultFiles(3);
+    const h = await makePrimedHarness(files);
+    files.set('notes/new.md', text('brand new'));
+    const fresh = await blobPath('brand new');
+    h.hooks.onListing = (n) => { if (n === 2) h.dropbox.store.delete(fresh); };
+
+    await h.service.runFull();
+
+    expect(h.events).toEqual([
+      'verify', 'list', `upload:${fresh}`, 'list', `upload:${fresh}`, ...COMMIT_EVENTS,
+    ]);
+    expect(h.dropbox.store.has(fresh)).toBe(true);
+  });
+
+  it('re-check: an INC that reused a blob uploads it again when it vanished', async () => {
+    const files = makeVaultFiles(3);
+    const h = await makePrimedHarness(files);
+    files.set('notes/copy.md', text('file-0'));
+    const vanished = await blobPath('file-0');
+    // list #1 builds the inventory (the primed FULL had no index to build from).
+    h.hooks.onListing = (n) => { if (n === 2) h.dropbox.store.delete(vanished); };
+
+    await h.runInc(['notes/copy.md']);
+
+    expect(h.events).toEqual(['verify', 'list', 'list', `upload:${vanished}`, ...COMMIT_EVENTS]);
+    expect(h.dropbox.store.has(vanished)).toBe(true);
+  });
+
+  // --- re-check: trigger ---
+
+  it('re-check is skipped for a short INC that reused nothing', async () => {
+    const files = makeVaultFiles(3);
+    const h = await makePrimedHarness(files);
+    files.set('notes/file-1.md', text('edited'));
+    h.hooks.onUpload = () => { h.clock.ms += GC_AGE_GATE_MS - 1; };
+
+    await h.runInc(['notes/file-1.md']);
+
+    expect(h.debugPayloads('blob_recheck_done')).toEqual([]);
+    expect(h.dropbox.listFolder).not.toHaveBeenCalled();
+    expect(h.events).toEqual(['verify', 'list', `upload:${await blobPath('edited')}`, ...COMMIT_EVENTS]);
+  });
+
+  it('re-check runs for a run as old as the GC age gate even when nothing was reused', async () => {
+    const files = makeVaultFiles(3);
+    const h = await makePrimedHarness(files);
+    files.set('notes/file-1.md', text('edited'));
+    h.hooks.onUpload = () => { h.clock.ms += GC_AGE_GATE_MS; };
+
+    await h.runInc(['notes/file-1.md']);
+
+    expect(h.debugPayloads('blob_recheck_done')).toEqual([
+      expect.objectContaining({ checked: 1, missing: 0, foreign_gc_lock: false }),
+    ]);
+    expect(h.events).toEqual(['verify', 'list', `upload:${await blobPath('edited')}`, 'list', ...COMMIT_EVENTS]);
+  });
+
+  it('re-check never runs without a blobInventory, however old the run is', async () => {
+    const h = makeReuseHarness(makeVaultFiles(2), { withInventory: false });
+    h.hooks.onUpload = () => { h.clock.ms += GC_AGE_GATE_MS; };
+
+    await h.service.runFull();
+
+    expect(h.dropbox.listFolderMeasured).not.toHaveBeenCalled();
+    expect(h.dropbox.listFolder).not.toHaveBeenCalled();
+  });
+
+  // --- re-check: refusal ---
+
+  it('re-check listing error: nothing is committed and the retryable error propagates', async () => {
+    const h = await makePrimedHarness(makeVaultFiles(3));
+    const before = h.committedState();
+    const offline = new NetworkError('NETWORK', 'offline', true);
+    h.hooks.onListing = (n) => { if (n === 2) throw offline; };
+
+    const thrown: unknown = await h.service.runFull().catch((err: unknown) => err);
+
+    expect(thrown).toBe(offline);
+    expect(h.committedState()).toEqual(before);
+    expect(h.events).toEqual(['verify', 'list', 'list']);
+  });
+
+  it('re-check during a foreign sweep: nothing is committed and GC_IN_PROGRESS propagates as retryable', async () => {
+    const h = await makePrimedHarness(makeVaultFiles(3));
+    const before = h.committedState();
+    h.dropbox.store.set(GC_LOCK_PATH, {
+      schema_version: '1.0',
+      started_at: new Date(h.clock.ms).toISOString(),
+      device_id: 'other-device',
+    });
+
+    const thrown: unknown = await h.service.runFull().catch((err: unknown) => err);
+
+    expect(thrown).toMatchObject({ code: 'GC_IN_PROGRESS', retryable: true });
+    expect(h.committedState()).toEqual(before);
+    expect(h.events).toEqual(['verify', 'list']);
+  });
+
+  // --- recordCommitted ---
+
+  it('recordCommitted gets the entry\'s blob_hashes, only after the index append', async () => {
+    const h = await makePrimedHarness(makeVaultFiles(3));
+    const recordCommitted = vi.spyOn(h.inventory, 'recordCommitted');
+
+    const result = await h.service.runFull();
+
+    expect(recordCommitted).toHaveBeenCalledTimes(1);
+    expect(recordCommitted).toHaveBeenCalledWith(result.committed?.entry.blob_hashes);
+    expect(result.committed?.entry.blob_hashes).toHaveLength(3);
+    const appendOrder = h.snapshotIndexStore.append.mock.invocationCallOrder.at(-1) ?? Infinity;
+    expect(recordCommitted.mock.invocationCallOrder[0]).toBeGreaterThan(appendOrder);
+  });
+
+  it.each([
+    {
+      step: 'step 3 (manifest upload)',
+      fail: (h: ReturnType<typeof makeReuseHarness>) => h.dropbox.uploadJson.mockRejectedValueOnce(new Error('manifest write failed')),
+    },
+    {
+      step: 'step 4 (index append)',
+      fail: (h: ReturnType<typeof makeReuseHarness>) => h.snapshotIndexStore.append.mockRejectedValueOnce(new Error('index append failed')),
+    },
+  ])('recordCommitted is not called when $step fails', async ({ fail }) => {
+    const h = await makePrimedHarness(makeVaultFiles(3));
+    const recordCommitted = vi.spyOn(h.inventory, 'recordCommitted');
+    fail(h);
+
+    await expect(h.service.runFull()).rejects.toThrow(/failed/);
+
+    expect(recordCommitted).not.toHaveBeenCalled();
+  });
+
+  // --- logs and progress ---
+
+  it('FULL: backup_blobs_planned and full_committed carry the counts, the uploading total is the upload count, nothing new at default level', async () => {
+    const files = makeVaultFiles(5);
+    const h = await makePrimedHarness(files);
+    files.set('notes/new.md', text('brand new'));
+
+    await h.service.runFull();
+
+    expect(h.debugPayloads('backup_blobs_planned')).toEqual([{ kind: 'full', planned: 6, reused: 5, upload: 1 }]);
+    expect(h.debugPayloads('full_committed')).toEqual([
+      expect.objectContaining({ file_count: 6, blob_count: 1, reused_count: 5 }),
+    ]);
+    expect(h.phases).toContainEqual(['uploading', 1]);
+    expect(h.logger.warn).not.toHaveBeenCalled();
+    expect(h.logger.error).not.toHaveBeenCalled();
+    const infoLines = h.logger.info.mock.calls.map((c) => String(c[0]));
+    expect(infoLines.filter((line) => /blob|reus|recheck|planned/i.test(line))).toEqual([]);
+  });
+
+  it('INC: backup_blobs_planned carries the counts and the uploading total is the upload count', async () => {
+    const files = makeVaultFiles(3);
+    const h = await makePrimedHarness(files);
+    files.set('notes/copy.md', text('file-0'));
+    files.set('notes/file-1.md', text('edited'));
+
+    await h.runInc(['notes/copy.md', 'notes/file-1.md', 'notes/file-2.md']);
+
+    expect(h.debugPayloads('backup_blobs_planned')).toEqual([{ kind: 'inc', planned: 2, reused: 1, upload: 1 }]);
+    expect(h.phases).toContainEqual(['uploading', 1]);
+    expect(JSON.stringify(h.debugPayloads('backup_blobs_planned'))).not.toContain('notes/');
+    const infoLines = h.logger.info.mock.calls.map((c) => String(c[0]));
+    expect(infoLines.filter((line) => /blob|reus|recheck|planned/i.test(line))).toEqual([]);
+  });
+
+  it('a FULL that reuses everything reports an uploading total of 0', async () => {
+    const h = await makePrimedHarness(makeVaultFiles(3));
+
+    await h.service.runFull();
+
+    expect(h.phases).toContainEqual(['uploading', 0]);
   });
 });

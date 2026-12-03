@@ -78,6 +78,13 @@ function isGcLock(v: unknown): v is GcLock {
 
 const DEFAULT_MAX_CLOCK_SKEW_MINUTES = 5;
 
+/**
+ * GC's default age gate: a sweep never deletes a blob modified this recently.
+ * A backup older than this can no longer rely on the gate to protect what it
+ * uploaded, so it re-checks its blobs before committing (spec 005, ADR-4).
+ */
+export const GC_AGE_GATE_MS = DEFAULT_MAX_CLOCK_SKEW_MINUTES * 60 * 1000;
+
 type GcLockInspection =
   | { state: 'none'; invalid?: string }
   | { state: 'fresh' | 'stale'; started_at: string; device_id?: string; age_ms: number };

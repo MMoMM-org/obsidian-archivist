@@ -1,7 +1,9 @@
 // BackupService — crash-safe 7-step commit protocol for full and incremental snapshots.
 //
 // Step order is non-negotiable (from SDD crash-recovery matrix):
-//   1. Upload new content blobs (CAS, idempotent overwrite)
+//   1. Upload new content blobs (CAS, idempotent overwrite); with a
+//      BlobInventory only those not already stored, then a re-check that
+//      everything the snapshot refers to is still there (spec 005)
 //   2. verifyNoConflict SECOND time (ROB-001 — shrinks race window)
 //   3. Upload manifest JSON to snapshots/<id>.json
 //   4. Append entry to snapshot_index.json (ADR-20)
@@ -18,11 +20,13 @@
 
 import { buildFullManifest, buildIncManifest, deriveSnapshotId } from './ManifestBuilder';
 import type { BackupPhase, BackupProgressReporter } from './BackupProgress';
+import type { BlobInventory, UploadPlan } from './BlobInventory';
 import { checkChain, type ChainCheckResult, type ChainDamageReason } from './ChainCheck';
 import type { ChangeDetector } from './ChangeDetector';
 import type { SnapshotIndexStore } from './SnapshotIndexStore';
 import type { SnapshotIndexEntry } from '../model/SnapshotIndex';
 import type { DeviceCoordinator } from './DeviceCoordinator';
+import { GC_AGE_GATE_MS } from './GCService';
 import type { DropboxClient } from '../infra/DropboxClient';
 import type { EventQueue as EventQueueInfra } from '../infra/EventQueue';
 import type { Logger } from '../infra/Logger';
@@ -211,8 +215,16 @@ export interface BackupServiceDeps {
    * first successful FULL so subsequent runs see 'ok'.
    */
   vaultIdentity?: VaultIdentitySubset;
+  /**
+   * Optional reuse inventory (spec 005). When provided, a backup uploads only
+   * blobs that are not already stored and referenced, and re-checks them
+   * before it commits. When absent, every blob is uploaded, as before.
+   */
+  blobInventory?: BlobInventory;
   /** Injectable clock for deterministic tests. Defaults to new Date().toISOString(). */
   now?: () => string;
+  /** Injectable millisecond clock for the age of a run (re-check trigger). Defaults to Date.now. */
+  nowMs?: () => number;
   /** Injectable wait for the snapshot-id collision guard (#164). Defaults to window.setTimeout. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -256,7 +268,9 @@ export class BackupService {
   private readonly listSnapshotEntries: (() => Promise<SnapshotIndexEntry[]>) | null;
   private readonly rebuildSnapshotIndex: (() => Promise<void>) | null;
   private readonly vaultIdentity: VaultIdentitySubset | null;
+  private readonly blobInventory: BlobInventory | null;
   private readonly now: () => string;
+  private readonly nowMs: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
 
   /**
@@ -324,7 +338,9 @@ export class BackupService {
     this.listSnapshotEntries = deps.listSnapshotEntries ?? null;
     this.rebuildSnapshotIndex = deps.rebuildSnapshotIndex ?? null;
     this.vaultIdentity = deps.vaultIdentity ?? null;
+    this.blobInventory = deps.blobInventory ?? null;
     this.now = deps.now ?? (() => new Date().toISOString());
+    this.nowMs = deps.nowMs ?? (() => Date.now());
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => window.setTimeout(resolve, ms)));
   }
 
@@ -452,6 +468,7 @@ export class BackupService {
     };
     const previousFullId = (await this.pluginStore.loadIndex())?.last_full_snapshot_id ?? null;
     const createdAt = await this.createdAtForNewSnapshot('full', previousFullId);
+    const runStartedAtMs = this.nowMs();
     this.logger.info(`Starting full backup at ${hhmmssNow()}`);
     this.progress?.start({ kind: 'full' });
 
@@ -478,7 +495,8 @@ export class BackupService {
       const hashes = new Map(Array.from(fileData.entries()).map(([p, d]) => [p, d.hash]));
 
       // --- Step 1: Upload new content blobs (CAS, idempotent) ---
-      const newBlobs = this.collectNewBlobs(fileData);
+      const plan = await this.planBlobs('full', new Set(hashes.values()));
+      const newBlobs = pickBlobs(fileData, plan.toUpload);
       const totalBlobs = newBlobs.size;
       enterPhase('uploading', totalBlobs);
       // Periodic progress line so the user sees the upload making headway in
@@ -525,6 +543,8 @@ export class BackupService {
         fileBytes: fileData,
         parallelism,
         queueCursorAdvanceTo: manifest.created_at,
+        reusedHashes: plan.reused,
+        runStartedAtMs,
       });
       this.progress?.advance(1);
       this.chainLength = 0;
@@ -533,6 +553,7 @@ export class BackupService {
         snapshot_id: manifest.id,
         file_count: fileCount,
         blob_count: totalBlobs,
+        reused_count: plan.reused.size,
         ms: sinceStart(),
       });
 
@@ -706,6 +727,7 @@ export class BackupService {
     // We have actual work — announce the start. (Late on purpose: a no-op
     // tick stays silent except for the single "Inc backup: no changes" line.)
     this.onRunKindResolved?.('inc', null);
+    const runStartedAtMs = this.nowMs();
     this.logger.info(`Starting inc backup at ${hhmmssNow()}`);
     this.progress?.start({ kind: 'inc' });
 
@@ -793,16 +815,19 @@ export class BackupService {
 
       // --- Steps 2-7: crash-safe commit protocol ---
       // Inc snapshots upload blobs INSIDE commitSnapshot (vs Full which
-      // pre-uploads), so the uploading phase total isn't known until we
-      // dedup. Set it here from the manifest's unique-hash count so the
-      // tooltip shows realistic numbers, then commitSnapshot advances per
-      // batch via the same callback.
-      this.progress?.setPhase('uploading', uniqueHashes(manifest).length);
+      // pre-uploads). The candidates are the hashes of the changed files
+      // only (spec 005, ADR-5): a queued file whose content did not change
+      // is already stored. The uploading total is what the plan uploads;
+      // commitSnapshot advances per batch via the callback.
+      const plan = await this.planBlobs('inc', new Set(uniqueHashes(manifest)));
+      this.progress?.setPhase('uploading', plan.toUpload.size);
       const committed = await this.commitSnapshot({
         manifest,
         fileBytes: fileData,
         parallelism,
         queueCursorAdvanceTo: maxObservedAt,
+        reusedHashes: plan.reused,
+        runStartedAtMs,
         onUploadBatchDone: (delta) => this.progress?.advance(delta),
       });
       this.progress?.setPhase('committing', 1);
@@ -827,6 +852,7 @@ export class BackupService {
    *
    * Caller is responsible for step 1 (blob upload) before calling this.
    * This method handles:
+   *   1b. Re-check that every blob of the snapshot is still stored (spec 005)
    *   2. Second verifyNoConflict (ROB-001 double-check)
    *   3. Upload manifest JSON
    *   4. Append to snapshot_index
@@ -841,18 +867,36 @@ export class BackupService {
     fileBytes: Map<string, { hash: string; bytes: Uint8Array }>;
     parallelism: number;
     queueCursorAdvanceTo: string;
+    /** Hashes of the snapshot that were not uploaded because they are already stored. */
+    reusedHashes: ReadonlySet<string>;
+    /** When the run started, on the `nowMs` clock. */
+    runStartedAtMs: number;
     /** Optional per-batch progress callback for the inc upload step. */
     onUploadBatchDone?: (delta: number) => void;
   }): Promise<CommittedSnapshot> {
     const { manifest, fileBytes, parallelism, queueCursorAdvanceTo, onUploadBatchDone } = args;
+    const { reusedHashes, runStartedAtMs } = args;
+    const snapshotHashes = uniqueHashes(manifest);
 
     // --- Step 1: Upload new content blobs ---
     // runFull pre-uploads blobs before calling commitSnapshot (so a crash between blob upload
     // and the 2nd verifyNoConflict leaves orphan blobs for GC, matching the crash-recovery matrix).
     // runIncremental delegates blob upload here so the full protocol is centralized.
     if (manifest.type === 'inc') {
-      const newBlobs = this.collectNewBlobs(fileBytes);
-      await this.uploadBlobs(newBlobs, parallelism, onUploadBatchDone);
+      const toUpload = new Set(snapshotHashes.filter((hash) => !reusedHashes.has(hash)));
+      await this.uploadBlobs(pickBlobs(fileBytes, toUpload), parallelism, onUploadBatchDone);
+    }
+
+    // --- Step 1b: Re-check (spec 005, ADR-4) ---
+    // A reused blob may have been deleted since the plan, and a blob uploaded
+    // longer ago than GC's age gate is no longer protected by it. Upload what
+    // is missing; the re-check throws while another device is sweeping, and
+    // then nothing is committed. A short run that reused nothing needs none.
+    const needsRecheck =
+      reusedHashes.size > 0 || this.nowMs() - runStartedAtMs >= GC_AGE_GATE_MS;
+    if (this.blobInventory !== null && needsRecheck) {
+      const missing = await this.blobInventory.recheck(new Set(snapshotHashes));
+      if (missing.size > 0) await this.uploadBlobs(pickBlobs(fileBytes, missing), parallelism);
     }
 
     // --- Step 2: Second conflict check BEFORE manifest write (ROB-001) ---
@@ -868,9 +912,10 @@ export class BackupService {
       parent_id: manifest.parent_id,
       created_at: manifest.created_at,
       device_id: manifest.device_id,
-      blob_hashes: uniqueHashes(manifest),
+      blob_hashes: snapshotHashes,
     };
     const indexRebuilt = await this.appendToIndexWithSelfHeal(entry);
+    this.blobInventory?.recordCommitted(entry.blob_hashes);
 
     // --- Step 5: Write HEAD ---
     const committedAt = this.now();
@@ -990,21 +1035,21 @@ export class BackupService {
   }
 
   /**
-   * CAS dedup: derive upload set from the already-read file data — no second readBytes call.
-   * Returns a Map<hash, bytes> of unique-hash blobs to upload. Idempotent overwrite means
-   * no pre-check is needed; dedup is at the content-hash level, not the API-call level.
+   * Splits the hashes a snapshot needs into uploads and reuses (spec 005).
+   * Without an inventory every candidate is uploaded: CAS overwrite is
+   * idempotent, so no pre-check is needed.
    */
-  private collectNewBlobs(
-    fileData: Map<string, { hash: string; bytes: Uint8Array }>,
-  ): Map<string, Uint8Array> {
-    const seen = new Set<string>();
-    const blobs = new Map<string, Uint8Array>();
-    for (const { hash, bytes } of fileData.values()) {
-      if (seen.has(hash)) continue;
-      seen.add(hash);
-      blobs.set(hash, bytes);
-    }
-    return blobs;
+  private async planBlobs(kind: 'full' | 'inc', candidates: ReadonlySet<string>): Promise<UploadPlan> {
+    const plan = this.blobInventory
+      ? await this.blobInventory.plan(kind, candidates)
+      : { toUpload: new Set(candidates), reused: new Set<string>(), fallback: false };
+    this.logger.debug('backup_blobs_planned', {
+      kind,
+      planned: candidates.size,
+      reused: plan.reused.size,
+      upload: plan.toUpload.size,
+    });
+    return plan;
   }
 
   private async uploadBlobs(
@@ -1106,6 +1151,26 @@ function resolveParallelism(raw: number | undefined): number {
   const DEFAULT = DEFAULT_UPLOAD_PARALLELISM;
   if (raw === undefined || !Number.isFinite(raw) || raw < 1) return DEFAULT;
   return Math.floor(raw);
+}
+
+/**
+ * CAS dedup: the bytes of each wanted hash, taken from the already-read file
+ * data (no second readBytes call), one entry per hash. Every wanted hash must
+ * have been read this run: a snapshot must not refer to a blob that can
+ * neither be reused nor uploaded.
+ */
+function pickBlobs(
+  fileData: Map<string, { hash: string; bytes: Uint8Array }>,
+  wanted: ReadonlySet<string>,
+): Map<string, Uint8Array> {
+  const blobs = new Map<string, Uint8Array>();
+  for (const { hash, bytes } of fileData.values()) {
+    if (wanted.has(hash)) blobs.set(hash, bytes);
+  }
+  if (blobs.size !== wanted.size) {
+    throw new CorruptionError('BLOB_BYTES_MISSING', 'A blob of this snapshot was not read in this run', false);
+  }
+  return blobs;
 }
 
 function uniqueHashes(manifest: SnapshotManifest): string[] {
