@@ -1,6 +1,6 @@
 ---
 title: "Phase 4: Docs, integration tests and release check"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 4
 ---
@@ -31,17 +31,17 @@ phase: 4
 
 Proves blob reuse end to end and documents the new default, log lines and guarantee.
 
-- [ ] **T4.1 Documentation and spec 001 correction** `[activity: documentation]` `[parallel: true]`
+- [x] **T4.1 Documentation and spec 001 correction** `[activity: documentation]` `[parallel: true]`
 
   1. Prime: `[ref: SDD/ADR-6, ADR-8, ADR-9]` `[ref: PRD/F6]`
   2. Test: n/a (docs). Review checklist: every log line of SDD System-Wide Patterns appears in `docs/troubleshooting.md` with its fields; `full_committed.blob_count` meaning change noted; default 150 everywhere the chain limit is documented; spec 001 ADR-5 no longer claims the ordering rules out the GC race
   3. Implement: `docs/troubleshooting.md` (new lines, `full_committed`), `docs/settings-reference.md` and `docs/configuration.md` (default 150, full backups upload only new content), `docs/architecture-overview.md` (one sentence on blob reuse and the device-local job queue), spec 001 `solution.md` ADR-5 + a note under the commit protocol / crash matrix linking spec 005
   4. Validate: links resolve; sentence case; values match `Settings.ts` and `strings.ts`
   5. Success:
-     - [ ] Design record states the real guarantee `[ref: PRD/F6 AC1]`
-     - [ ] Diagnostics documented `[ref: PRD/Tracking Requirements]`
+     - [x] Design record states the real guarantee `[ref: PRD/F6 AC1]`
+     - [x] Diagnostics documented `[ref: PRD/Tracking Requirements]`
 
-- [ ] **T4.2 End-to-end blob reuse tests** `[activity: testing]`
+- [x] **T4.2 End-to-end blob reuse tests** `[activity: testing]`
 
   1. Prime: `[ref: SDD/Runtime View — Primary Flow]` `[ref: SDD/Quality Requirements]`; integration harness
   2. Test (`tests/integration/blob-reuse.test.ts`):
@@ -59,10 +59,10 @@ Proves blob reuse end to end and documents the new default, log lines and guaran
   3. Implement: test file (and harness helpers if needed). **TDD exception (user decision 2026-12-04):** characterisation tests for behaviour built in phases 1–3; each scenario is written first, run green against the real code, then proven able to fail by temporarily disabling the behaviour it covers (red output recorded), source restored before commit; only test files are committed
   4. Validate: `npm test` green
   5. Success:
-     - [ ] End-to-end behaviour matches PRD F1–F3 `[ref: PRD/F1, F2, F3]`
-     - [ ] Every committed snapshot is restorable `[ref: SDD/Quality Requirements — Reliability]`
+     - [x] End-to-end behaviour matches PRD F1–F3 `[ref: PRD/F1, F2, F3]`
+     - [x] Every committed snapshot is restorable `[ref: SDD/Quality Requirements — Reliability]`
 
-- [ ] **T4.3 Final validation** `[activity: validate]`
+- [x] **T4.3 Final validation** `[activity: validate]`
 
   - `npm run build`, `npm run lint`, `npm test` green (CI is authoritative).
   - Optional manual check in the dev test vault with Diagnostic logging on: a forced full backup shows `blob_inventory_built`, `backup_blobs_planned` with `upload` ≈ 0, `blob_recheck_done`; running "GC orphan content" during a backup shows `job_waited`; reloading the plugin during GC stops it. Not a perf test — no timing claims; the Privat-Test KPI (< 5 min) is measured by the user after release.
