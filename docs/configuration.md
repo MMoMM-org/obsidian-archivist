@@ -21,6 +21,8 @@ settings tab groups fields into sections that match the H2 headings below.
 
 ## Backup schedule
 
+![The Schedule section of the Archivist settings](../assets/Settings%20-%20Schedule.png)
+
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
 | `full_cadence` | `FullCadence` | `'weekly'` | Full backup cadence — how often a fresh full snapshot replaces the incremental chain. |
@@ -35,6 +37,8 @@ settings tab groups fields into sections that match the H2 headings below.
 | `quiet_after_event_minutes` | `number` | `2` | Quiet period after edits — minutes the plugin waits after the last vault change before running an incremental backup. |
 
 ## Retention
+
+![The Retention section of the Archivist settings with the retention tiers and the storage limit](../assets/Settings%20-%20Retention.png)
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
@@ -51,6 +55,8 @@ how these settings interact and tuning guidance.
 
 ## Notifications
 
+![The Notifications section of the Archivist settings](../assets/Settings%20-%20Notifications.png)
+
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
 | `preflight_notice_enabled` | `boolean` | `true` | Show pre-flight notice before full backups so you can postpone or skip. |
@@ -59,6 +65,8 @@ how these settings interact and tuning guidance.
 | `toast_on_error` | `boolean` | `true` | Show a toast when a backup fails. |
 
 ## Advanced
+
+![The Advanced section of the Archivist settings](../assets/Settings%20-%20Advanced.png)
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|

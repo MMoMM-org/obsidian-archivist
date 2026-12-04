@@ -93,7 +93,7 @@ the first full backup runs successfully, you can also confirm the folder
 `Apps/Archivist/<vault-prefix>/` appears in your Dropbox account.
 
 For the full first-time setup flow (designated device, Dropbox OAuth, vault
-folder name), see the **Setup** section of the [root README](../README.md).
+folder name), see [Getting started](getting-started.md).
 
 ## Updating
 
@@ -116,8 +116,8 @@ upgrade.
 ## Next steps
 
 - [Configuration](configuration.md) — every setting documented.
-- The **Setup** section of the [root README](../README.md) — designated
-  device, Dropbox OAuth, vault folder name, first backup.
+- [Getting started](getting-started.md) — designated device, Dropbox
+  OAuth, vault folder name, first backup.
 - [Usage](usage.md) — restore flows.
 - If you're pointing Archivist at a folder that already has backups
   from another install, see

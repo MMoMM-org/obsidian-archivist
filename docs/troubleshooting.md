@@ -406,6 +406,13 @@ To make the issue actionable, include:
 6. **Console output** — with **Diagnostic logging** enabled and the
    `[archivist]` filter applied. See **Debug information** above.
 
+Do not paste your `data.json`: it contains your vault id and settings.
+Your Dropbox tokens are not in any file in the plugin folder (they are in
+Obsidian's encrypted secret store).
+
+Security issues: do not file a public issue; see
+[SECURITY.md](../SECURITY.md).
+
 Sensitive data note: turning Diagnostic logging on emits per-file
 paths. If your vault contains paths you don't want to share, redact
 them before pasting the log — or describe the issue without the full
