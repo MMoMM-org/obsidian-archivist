@@ -388,11 +388,12 @@ describe('Integration — blob reuse: one job at a time on the device (PRD F2)',
     // refers to — exactly what the GC sweep retention triggers would delete.
     const slowCommit = gate();
     let holdNextManifest = false;
-    let nextFull: Promise<BackupRunResult> | null = null;
+    // Held in an object: the hook assigns it, and a plain `let` would be narrowed to its initial value below.
+    const nextFull: { started?: Promise<BackupRunResult> } = {};
     s.onRequest((op, path) => {
-      if (op === 'deleteV2' && path === s.paths.snapshot(oldFullId) && nextFull === null) {
+      if (op === 'deleteV2' && path === s.paths.snapshot(oldFullId) && nextFull.started === undefined) {
         edit(s, 'notes/a.md', 'alpha v1');
-        nextFull = backup(s, 'full');
+        nextFull.started = backup(s, 'full');
         holdNextManifest = true;
         return;
       }
@@ -406,6 +407,11 @@ describe('Integration — blob reuse: one job at a time on the device (PRD F2)',
     await backup(s, 'full');
     await s.maintenanceScheduler.scheduleRetentionIfDue();
 
+    // Retention is over once a job queued behind it has run; by then its hook must have queued the FULL.
+    await queueDrained(s);
+    const queuedFull = nextFull.started;
+    if (queuedFull === undefined) throw new Error('the queued FULL never started: the request hook did not fire');
+
     // The queued FULL is long: it sits right before its manifest upload.
     await slowCommit.reached;
     await settle();
@@ -416,7 +422,9 @@ describe('Integration — blob reuse: one job at a time on the device (PRD F2)',
     expect(gcRequests()).toEqual([]);
 
     slowCommit.release();
-    await nextFull;
+    const nextFullResult = await queuedFull;
+    expect(nextFullResult.kind).toBe('full');
+    expect(nextFullResult.committed).toBeDefined();
     const committedId = newestId(s);
     const headUploadAt = s.requests.map((r) => r.op === 'uploadJson' && r.path === s.paths.head()).lastIndexOf(true);
     await queueDrained(s);
