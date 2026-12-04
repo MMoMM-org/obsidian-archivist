@@ -3,7 +3,7 @@
 ## Reporting a Vulnerability
 
 If you discover a security issue in Archivist, please **do not** open a public GitHub issue. Instead, email
-**marcus@breiden.net** with:
+**marcus@mmomm.org** with:
 
 - A clear description of the issue
 - Steps to reproduce (or a proof-of-concept if applicable)

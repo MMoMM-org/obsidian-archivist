@@ -126,7 +126,7 @@ Archivist uses the official `dropbox` npm SDK. The full list of bundled dependen
 
 ## Contact
 
-Privacy-relevant bug reports: open an issue at the tracker above, or email `marcus@breiden.net`.
+Privacy-relevant bug reports: open an issue at the tracker above, or email `marcus@mmomm.org`.
 
 ## Changes to this policy
 
