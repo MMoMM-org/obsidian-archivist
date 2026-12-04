@@ -79,9 +79,10 @@ matches one of the profiles below.
   change detector as often.
 - **Large vault (5 000+ files, lots of attachments).** Raise
   `chunk_size_mb` to 16 or 32 if you have generous upload bandwidth —
-  fewer round-trips per large file. Every full backup re-uploads the
-  whole vault, so keep `full_cadence` weekly and leave
-  `chain_limit_incs` at the default unless restores are slow. Watch
+  fewer round-trips per large file. A full backup uploads only content
+  that is not on Dropbox yet, but it still reads and hashes every file,
+  so keep `full_cadence` weekly and leave `chain_limit_incs` at the
+  default unless restores are slow. Watch
   *Estimated storage in use* in the settings tab; tune retention windows
   if it climbs faster than expected.
 - **Bandwidth-constrained (slow upload, metered connection).** Turn
