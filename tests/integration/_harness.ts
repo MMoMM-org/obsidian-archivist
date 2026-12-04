@@ -32,6 +32,9 @@ import { DeviceCoordinator } from '../../src/services/DeviceCoordinator';
 import { SnapshotIndexStore } from '../../src/services/SnapshotIndexStore';
 import { RetentionService } from '../../src/services/RetentionService';
 import { GCService } from '../../src/services/GCService';
+import { BlobInventory } from '../../src/services/BlobInventory';
+import { JobQueue, type JobKind } from '../../src/services/JobQueue';
+import { RepairService } from '../../src/services/RepairService';
 import { MaintenanceScheduler } from '../../src/services/MaintenanceScheduler';
 import { ManifestCache } from '../../src/services/ManifestCache';
 import { VaultIdentity } from '../../src/services/VaultIdentity';
@@ -60,12 +63,27 @@ export interface DropboxNextError {
   error: DropboxError;
 }
 
+export type MockDropboxOp =
+  | 'uploadBlob'
+  | 'uploadJson'
+  | 'downloadBytes'
+  | 'downloadJson'
+  | 'listFolder'
+  | 'listFolderMeasured'
+  | 'deleteV2';
+
 export class MockDropboxClient {
   readonly store = new Map<string, Uint8Array>();
   readonly nextErrors: DropboxNextError[] = [];
   readonly uploadLog: string[] = [];
   readonly deleteLog: string[] = [];
   readonly downloadLog: string[] = [];
+  /**
+   * Called before a request takes effect. Lets a test record requests, change
+   * the store the way another device would, or hold a request (return a
+   * promise) to make a job slow. Unset: requests behave as without it.
+   */
+  beforeOp: ((op: MockDropboxOp, path: string) => void | Promise<void>) | null = null;
 
   constructor(opts?: {
     files?: Map<string, Uint8Array>;
@@ -87,18 +105,21 @@ export class MockDropboxClient {
   }
 
   async uploadBlob(path: string, bytes: Uint8Array): Promise<void> {
+    if (this.beforeOp) await this.beforeOp('uploadBlob', path);
     this.maybeThrow('uploadBlob');
     this.store.set(path, bytes);
     this.uploadLog.push(path);
   }
 
   async uploadJson(path: string, value: unknown): Promise<void> {
+    if (this.beforeOp) await this.beforeOp('uploadJson', path);
     this.maybeThrow('uploadJson');
     this.store.set(path, new TextEncoder().encode(JSON.stringify(value)));
     this.uploadLog.push(path);
   }
 
   async downloadBytes(path: string): Promise<Uint8Array> {
+    if (this.beforeOp) await this.beforeOp('downloadBytes', path);
     this.maybeThrow('downloadBytes');
     this.downloadLog.push(path);
     const bytes = this.store.get(path);
@@ -107,6 +128,7 @@ export class MockDropboxClient {
   }
 
   async downloadJson<T>(path: string): Promise<T> {
+    if (this.beforeOp) await this.beforeOp('downloadJson', path);
     this.maybeThrow('downloadJson');
     this.downloadLog.push(path);
     const bytes = this.store.get(path);
@@ -115,6 +137,11 @@ export class MockDropboxClient {
   }
 
   async listFolder(path: string, _opts?: { recursive?: boolean }): Promise<ListFolderEntry[]> {
+    if (this.beforeOp) await this.beforeOp('listFolder', path);
+    return this.list(path);
+  }
+
+  private list(path: string): ListFolderEntry[] {
     this.maybeThrow('listFolder');
     const prefix = path.endsWith('/') ? path : path + '/';
     const entries: ListFolderEntry[] = [];
@@ -129,12 +156,14 @@ export class MockDropboxClient {
   /** The fake has no pages: every listing costs one request. */
   async listFolderMeasured(
     path: string,
-    opts?: { recursive?: boolean },
+    _opts?: { recursive?: boolean },
   ): Promise<{ entries: ListFolderEntry[]; requests: number }> {
-    return { entries: await this.listFolder(path, opts), requests: 1 };
+    if (this.beforeOp) await this.beforeOp('listFolderMeasured', path);
+    return { entries: this.list(path), requests: 1 };
   }
 
   async deleteV2(path: string): Promise<void> {
+    if (this.beforeOp) await this.beforeOp('deleteV2', path);
     this.maybeThrow('deleteV2');
     if (!this.store.delete(path)) {
       throw new PathError('PATH_NOT_FOUND', `Not found: ${path}`, false);
@@ -284,6 +313,13 @@ export interface FixtureConfig {
   manifestDisk?: FakeDataAdapter;
   /** Local vault_id in data.json at start; default none. Reuse it across fixtures to keep a restart's identity. */
   vaultId?: string | null;
+  /**
+   * Wires blob reuse and the job queue like main.ts (spec 005): BackupService
+   * gets the BlobInventory and the index self-heal, retention's GC trigger and
+   * the MaintenanceScheduler go through `runQueued`. Off by default so older
+   * scenarios keep their request pattern.
+   */
+  blobReuse?: boolean;
 }
 
 export const MANIFEST_CACHE_DIR = '.obsidian/plugins/archivist/manifest-cache';
@@ -298,6 +334,12 @@ export interface Fixture {
   retentionService: RetentionService;
   gcService: GCService;
   maintenanceScheduler: MaintenanceScheduler;
+  repairService: RepairService;
+  /** Built for every fixture; the services use them only with `blobReuse`. */
+  jobQueue: JobQueue;
+  blobInventory: BlobInventory;
+  /** main.ts's `runQueued`: a job on the queue; retention and GC kinds invalidate the inventory when they end. */
+  runQueued<T>(kind: JobKind, job: (signal: AbortSignal) => Promise<T>): Promise<T>;
   deviceCoordinator: DeviceCoordinator;
   snapshotIndexStore: SnapshotIndexStore;
   /** Wired like main.ts: a vault_id write invalidates the manifest cache's index. Not given to BackupService. */
@@ -391,7 +433,36 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
   // minute waits for the next one. Instead of sleeping, skip the backup
   // clock ahead; it still follows Date.now(), so fake timers keep working.
   let backupClockOffsetMs = 0;
+
+  const jobQueue = new JobQueue({ logger });
+  const blobInventory = new BlobInventory({
+    dropbox: mockDropbox as unknown as ConstructorParameters<typeof BlobInventory>[0]['dropbox'],
+    snapshotIndexStore,
+    vaultPrefix,
+    logger,
+  });
+  const DELETES_BLOBS: ReadonlySet<JobKind> = new Set(['retention', 'retention_manual', 'gc', 'gc_manual']);
+  const runQueued = <T>(kind: JobKind, job: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    if (!DELETES_BLOBS.has(kind)) return jobQueue.run(kind, job);
+    return jobQueue.run(kind, async (signal) => {
+      try {
+        return await job(signal);
+      } finally {
+        blobInventory.invalidate();
+      }
+    });
+  };
+  // Late-bound like main.ts: RepairService is built after BackupService.
+  const indexRebuilder: { rebuild: (() => Promise<void>) | null } = { rebuild: null };
+
   const backupService = new BackupService({
+    ...(config.blobReuse
+      ? {
+        blobInventory,
+        rebuildSnapshotIndex: () =>
+          indexRebuilder.rebuild?.() ?? Promise.reject(new Error('snapshot-index rebuilder not wired')),
+      }
+      : {}),
     now: () => new Date(Date.now() + backupClockOffsetMs).toISOString(),
     sleep: async (ms) => { backupClockOffsetMs += ms; },
     dropbox: mockDropbox as unknown as Parameters<typeof BackupService>[0]['dropbox'],
@@ -439,14 +510,29 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     snapshotIndexStore,
     logger,
     vaultPrefix,
-    triggerGcSweep: () => {
-      void gcService.sweep().catch(() => {});
-    },
+    // With blobReuse the GC job is only enqueued from inside the retention
+    // job, never awaited: it starts once retention has settled (main.ts).
+    triggerGcSweep: config.blobReuse
+      ? () => { runQueued('gc', (signal) => gcService.sweep(signal)).catch(() => {}); }
+      : () => { void gcService.sweep().catch(() => {}); },
     invalidateManifestCache: () => cacheInvalidator.invalidate?.(),
   });
 
+  const repairService = new RepairService({
+    dropbox: mockDropbox as unknown as ConstructorParameters<typeof RepairService>[0]['dropbox'],
+    snapshotIndexStore,
+    gcService,
+    vaultPrefix,
+    logger,
+    invalidateManifestCache: () => cacheInvalidator.invalidate?.(),
+  });
+  indexRebuilder.rebuild = () => repairService.rebuildSnapshotIndex().then(() => undefined);
+
   const maintenanceScheduler = new MaintenanceScheduler({
-    runRetention: async () => { await retentionService.runIfDue(); },
+    ...(config.blobReuse
+      ? { runExclusive: <T>(job: (signal: AbortSignal) => Promise<T>) => runQueued('retention', job) }
+      : {}),
+    runRetention: async (signal) => { await retentionService.runIfDue(undefined, signal); },
     loadIndex: async () => {
       const idx = await pluginStore.loadIndex();
       return idx ?? emptyIndex();
@@ -534,6 +620,10 @@ export async function createArchivistFixture(config: FixtureConfig = {}): Promis
     retentionService,
     gcService,
     maintenanceScheduler,
+    repairService,
+    jobQueue,
+    blobInventory,
+    runQueued,
     deviceCoordinator,
     snapshotIndexStore,
     vaultIdentity,
