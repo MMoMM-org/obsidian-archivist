@@ -641,7 +641,7 @@ Not applicable.
   - `full_committed` gains `reused_count`; `blob_count` now counts uploaded blobs (from the plan; blobs re-uploaded by the re-check are not counted)
   - `gc_aborted { deleted_count }`, `retention_aborted { pruned_count }` — `info`, only when unload aborts a clean-up job
   - `backup_deferred { code, kind, reason }` — `info`, a backup refused by a foreign `gc_lock` (`GC_IN_PROGRESS`); kind/reason are run enums
-  - closed-queue family, `debug`, one per caller: `backup_dropped_queue_closed { code }`, `gc_sweep_dropped_queue_closed { code }`, `job_dropped_queue_closed { job }` (Commands), `maintenance_retention_dropped`
+  - closed-queue family, `debug`, one per caller: `backup_dropped_queue_closed { code }`, `gc_sweep_dropped_queue_closed { code }`, `job_dropped_queue_closed { job }` (Commands), `maintenance_retention_dropped { code }`
   - `maintenance_retention_aborted` — `debug`, scheduler companion of `retention_aborted`
 - **Error codes:** errors from listing/index reach logs only via the Logger's `error` reduction (#180).
 - **Performance:** set intersections are O(n) over hashes; no extra vault reads.

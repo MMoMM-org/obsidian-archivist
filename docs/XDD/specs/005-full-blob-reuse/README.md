@@ -66,3 +66,4 @@ Branch: `spec/178-full-blob-reuse`.
 | 2026-12-03 | Phase 3 drift: SDD updated, AC3 test moved to T4.2 | SDD now lists backup_deferred, the closed-queue log family, maintenance_retention_aborted, MAINTENANCE_STARTED timing, backup timing inside the job, RepairService signal; T4.2 gains 'backup waits behind running GC/retention' (PRD F2 AC3); duplicated closed-queue check and main.ts size (1729 lines) deferred |
 | 2026-12-03 | Warning icon after GC_IN_PROGRESS accepted | FSM sits in ERROR until the next due tick (no banner, no toast); the status-bar click explains it; a neutral 'deferred' FSM state is not pursued |
 | 2026-12-03 | Paused after phase 3 | User choice; resume with /implement 005 at phase 4 |
+| 2026-12-04 | TDD exception for T4.2 | tdd-guardian blocked three times (tests for existing behaviour cannot be red first); user recorded the exception: characterisation tests with a per-scenario mutation check, only test files committed |

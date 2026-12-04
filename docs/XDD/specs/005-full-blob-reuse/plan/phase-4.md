@@ -56,7 +56,7 @@ Proves blob reuse end to end and documents the new default, log lines and guaran
      - corrupt snapshot index → FULL falls back to uploading everything and succeeds `[PRD F1 AC5]`
      - INC after copying files with existing content uploads no content `[PRD F3 AC1]`
      - request count: FULL on an unchanged vault issues listing/index requests only (no blob uploads)
-  3. Implement: test file (and harness helpers if needed)
+  3. Implement: test file (and harness helpers if needed). **TDD exception (user decision 2026-12-04):** characterisation tests for behaviour built in phases 1–3; each scenario is written first, run green against the real code, then proven able to fail by temporarily disabling the behaviour it covers (red output recorded), source restored before commit; only test files are committed
   4. Validate: `npm test` green
   5. Success:
      - [ ] End-to-end behaviour matches PRD F1–F3 `[ref: PRD/F1, F2, F3]`
