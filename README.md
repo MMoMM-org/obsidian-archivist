@@ -1,231 +1,100 @@
 <p align="center">
-  <img src="assets/Obsidian-Archivist-Logo.png" alt="Obsidian Archivist" width="320">
+  <img src="https://raw.githubusercontent.com/MMoMM-org/obsidian-archivist/main/assets/Obsidian-Archivist-Logo.png" alt="Obsidian Archivist" width="320">
 </p>
 
 # Archivist
 
-Your vault's quiet historian. Versioned vault backups to Dropbox with content-addressed storage, hierarchical retention, and file-level restore.
+Versioned vault backups to Dropbox with content-addressed storage, hierarchical retention and file-level restore.
 
-**Status: pre-1.0.** Backup and restore are too important to call "done" prematurely. Archivist works well in my own daily use, but I want broader real-world use before stamping 1.0. Until then, please keep a second, independent backup of your vault (a periodic zip works fine).
+Archivist backs up your vault in the background to your own Dropbox, on a schedule you control, and lets you go back
+to any version of any note. Unchanged content is stored only once, old backups are thinned out automatically, and a
+single file comes back with one click. It works on desktop and talks to no service other than Dropbox.
 
-## What it does
+**Status: pre-1.0.** Backup and restore are too important to call done early. Archivist works well in daily use on a
+vault with 6000+ files, but it needs broader real-world use before 1.0. Until then, keep a second, independent backup of
+your vault (a periodic zip is enough), and **never trust a backup you haven't restored**: try a restore now and then.
 
-Archivist runs in the background, snapshots your Obsidian vault to Dropbox on a schedule you control, and lets you walk back through every version of every note. When something goes wrong — an accidental delete, a botched merge, a mystery overwrite — you find the version you wanted in the **Backup Browser** or the **Show history of current file** modal, click *Restore*, and the file comes back exactly as it was.
+![The Backup Browser with the snapshots grouped by day on the left, the files of the selected snapshot in the middle and a Markdown preview with restore buttons on the right](https://raw.githubusercontent.com/MMoMM-org/obsidian-archivist/main/assets/Backup%20Browser.png)
 
-## Who it's for
+*The Backup Browser: pick a snapshot, pick a file, preview it and restore it.*
 
-- Obsidian users who already pay for Dropbox and want backups that are *theirs* (no third-party service holding your notes).
-- Power users who want **per-file version history**, not just whole-vault snapshots.
-- Anyone who's been bitten by syncing tools and wants a separate, audit-able backup channel.
+![The File Versions tab for one note, listing its versions with rename markers, a preview of the selected version and restore buttons](https://raw.githubusercontent.com/MMoMM-org/obsidian-archivist/main/assets/File%20Versions.png)
 
-## What's different about it
+*Show history of current file: every version of the open note, across renames, with one-click restore.*
 
-- **Content-addressed storage**: identical files dedupe automatically. Renaming a 50 MB attachment costs zero new bytes.
-- **Hierarchical retention**: high-frequency snapshots in the last 24 h, daily for a month, monthly for years — without you tuning anything. A safety floor (`always_keep_n`, default 3) protects the most-recent snapshots even if you set the tier windows aggressively. Power-user commands *Preview retention (dry run)* and *Run retention now (delete)* let you inspect or force the prune flow on demand. For tier-by-tier details and tuning guidance, see [docs/operations/retention-guide.md](docs/operations/retention-guide.md).
-- **Local-first**: your Dropbox tokens live in Obsidian's encrypted secret store, and the local backup index and manifest cache live in the plugin folder on your device (see [PRIVACY.md](PRIVACY.md#local-data)). The plugin opens exactly three network hosts (listed below) and never phones home elsewhere.
-- **Standalone Restore CLI**: a zero-dependency Node script ships in every release. If the plugin or Obsidian ever goes south, you can still recover any file from your Dropbox folder using only `node`.
+![The Schedule section of the Archivist settings with the designated-device toggle, full and incremental backup cadence and the active window](https://raw.githubusercontent.com/MMoMM-org/obsidian-archivist/main/assets/Settings%20-%20Schedule.png)
 
-## A note of caution
+*The schedule: one designated device backs up, with weekly full and frequent incremental backups.*
 
-**Backups are NOT stored as plain files on Dropbox** — Archivist uses content-addressed blobs and per-snapshot manifests, not a 1:1 mirror of your vault. So you can't just open Dropbox in your browser and grab a file out of it. Recovery happens through the in-app **Backup Browser** / **Show history of current file**, or — if the plugin or Obsidian themselves break — through the bundled [standalone CLI](docs/usage.md) which works on your local Dropbox-synced folder with zero plugin dependencies.
+## Features
 
-I use this plugin personally on my own vault with roughly 6000+ files and I'm not planning to break it. But: **never trust a backup you haven't restored**. Try a restore once in a while — the *Restore to new location* button is non-destructive (it adds a timestamp suffix), so you can compare against the live file before deciding what to keep.
+- **Scheduled backups.** Incremental backups run every 15 minutes when something changed, full backups weekly; both
+  are configurable, with an optional active window and a pre-flight notice before a full backup. Only one designated
+  device per vault backs up. See [Getting started](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/getting-started.md).
+- **Content-addressed storage.** Files are stored by their SHA-256 hash, so identical content is uploaded once across
+  all snapshots. Renaming a 50 MB attachment costs no new bytes, and a full backup uploads only content that is not on
+  Dropbox yet. See [Architecture overview](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/architecture-overview.md).
+- **Hierarchical retention.** Every snapshot of the last 24 hours, one per day for a month, one per month for years,
+  plus a never-prune window and a safety floor that always keeps the newest snapshots. Unreferenced content is removed
+  by garbage collection. See [Retention guide](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/operations/retention-guide.md).
+- **File-level restore.** The **Backup Browser** shows any snapshot of the vault; **Show history of current file** lists
+  every version of one note, also from the file menu. **Restore to new location** never overwrites the live file.
+  See [Usage](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/usage.md).
+- **Standalone restore CLI.** `scripts/restore.mjs` is a zero-dependency Node script that rebuilds any snapshot from
+  your local Dropbox folder, without Obsidian, the plugin or a network connection.
+  See [Usage](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/usage.md#standalone-cli--scriptsrestoremjs).
+- **Several vaults, several devices.** Each vault gets its own folder under `Apps/Archivist/`; a device can connect to
+  an existing backup and adopt it. See [Connecting to an existing backup](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/operations/connecting-existing-backup.md).
+- **Repair and diagnostics.** Commands to show backup and scheduler state, rebuild the backup index from Dropbox,
+  remove unused content, and preview or run retention on demand. See [Commands reference](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/commands-reference.md)
+  and [Troubleshooting](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/troubleshooting.md).
 
-For a deeper look at how the storage layout works (and why it's not just files in folders), see [docs/architecture-overview.md](docs/architecture-overview.md).
+Backups are **not** a plain copy of your files on Dropbox: they are content blobs and per-snapshot manifests, so you
+restore through Archivist or the CLI, not by opening the Dropbox folder.
 
-## Screenshots
+## Coming from Aut-O-Backups
 
-**Backup Browser** — three-column layout: snapshots (grouped by Today / Yesterday / This week / This month / Older), files at the selected snapshot, and a Markdown preview with Restore controls.
+[Aut-O-Backups](https://github.com/ryanpcmcquen/obsidian-dropbox-backups) also backs up to Dropbox. The two plugins do
+not share anything, so running both is safe but backs up the vault twice; Archivist shows a one-time notice when it
+detects Aut-O-Backups. How the two differ and how to switch: [Migrating from Aut-O-Backups](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/migrating-from-aut-o-backups.md).
 
-![Backup Browser](assets/Backup%20Browser.png)
+## Privacy
 
-**File Versions** — invoke *Show history of current file* from the command palette on any note. Rename markers, preview, and one-click restore.
+Archivist uploads your vault only to your own Dropbox, into `Apps/Archivist/`, the app folder Dropbox restricts it to.
+No telemetry, no analytics, no other services. It connects only to these hosts:
 
-![File Versions](assets/File%20Versions.png)
+- `api.dropboxapi.com`: sign-in token exchange and metadata.
+- `content.dropboxapi.com`: uploads and downloads.
+- `www.dropbox.com`: the Dropbox sign-in page, opened in your browser.
 
-**Settings — Schedule** (designated-device toggle, full + incremental cadence, active window).
-
-![Settings — Schedule](assets/Settings%20-%20Schedule.png)
-
-**Settings — Retention** (hierarchical retention + storage cap).
-
-![Settings — Retention](assets/Settings%20-%20Retention.png)
-
-**Settings — Dropbox** (OAuth connect, account info, vault folder).
-
-![Settings — Dropbox](assets/Settings%20-%20Dropbox.png)
-
-<details>
-<summary>More settings panels (Notifications, Advanced)</summary>
-
-![Settings — Notifications](assets/Settings%20-%20Notifications.png)
-
-![Settings — Advanced](assets/Settings%20-%20Advanced.png)
-
-</details>
-
-## Setup
-
-1. **Install** Archivist (see *Installation* below).
-2. **Open Settings → Archivist → Schedule** and toggle *This device backs up the vault* on. Pick the device that will perform backups (only one device per vault should be designated; multiple-device safety is built in but the simplest setup is one designated device).
-3. **Open Settings → Archivist → Advanced** and set **Vault folder name** — this is the folder name under `Apps/Archivist/` where this vault's backups will live (lets you back up several vaults into separate folders). Default: a slug of the Obsidian vault name. **Note:** if you change this after the plugin already loaded, disable + re-enable Archivist (or restart Obsidian) so all services pick up the new path.
-4. **Open Settings → Archivist → Dropbox** and click *Connect Dropbox*. The browser opens, you log in, you authorize the app, and you're returned to Obsidian.
-
-   > **You will see a Dropbox warning that this app is "not yet verified by Dropbox"** — this is expected. Dropbox marks every new third-party integration this way until it has accumulated enough usage to be auto-promoted. Archivist is open source ([source on GitHub](https://github.com/MMoMM-org/obsidian-archivist)) and only requests the four scopes documented under [Dropbox scopes](#dropbox-scopes) below; you can audit exactly what is requested before clicking *Allow*. The warning will go away on its own as the user base grows.
-   >
-   > ![Dropbox unverified-app warning shown during OAuth](assets/setup/dropbox-unverified-app-warning.png)
-
-5. The first **full backup** will run after a 10-minute startup grace + a 2-minute quiet period (configurable). After that, **incrementals** run every 15 minutes when there are changes; **fulls** run weekly by default.
-
-## Dropbox scopes
-
-Archivist requests these Dropbox scopes during OAuth. They are the *minimum* needed for the plugin to function, in line with Dropbox's principle-of-least-privilege guidance.
-
-| Scope | Why we need it |
-|-------|----------------|
-| `files.content.write` | Upload backup blobs and manifests to the plugin's app folder. |
-| `files.content.read` | Download blobs for restore + manifest fetch for history. |
-| `files.metadata.read` | List the contents of the app folder (for orphan-blob detection during garbage collection). |
-| `account_info.read` | Display the connected account's email in Settings (so you can confirm which account you're connected to). |
-
-The plugin uses the **App Folder** permission model — it can ONLY read or write files inside `Apps/Archivist/<vault-prefix>/` in your Dropbox. It never sees the rest of your Dropbox. This is enforced by Dropbox's OAuth scope, not just by our code.
-
-## Network hosts
-
-Archivist opens connections to these hosts and **only** these hosts. They are declared in `manifest.json` for community-plugin review.
-
-| Host | Purpose |
-|------|---------|
-| `api.dropboxapi.com` | OAuth token exchange + JSON metadata API. |
-| `content.dropboxapi.com` | Binary upload + download. |
-| `www.dropbox.com` | OAuth authorization endpoint (browser redirect). |
-
-If you see Archivist contacting any other host, that's a bug — please file it.
-
-## How tokens are stored (read this)
-
-Archivist stores your Dropbox **access token** and **refresh token** in Obsidian's encrypted secret store (`app.secretStorage`, introduced in Obsidian 1.11.4 and backed by Electron's `safeStorage`). They are kept under the id `archivist-dropbox-tokens` as a single JSON-encoded blob. They are **not** written to `data.json`, **not** written to disk as plaintext, and **not** synced by Obsidian Sync.
-
-**Where the encryption keys live** (varies by OS):
-
-| OS | Master key location | At-rest encryption |
-|---|---|---|
-| **macOS** | Login Keychain, entry **"Obsidian Safe Storage"** (`application password`) | Real — AES via the keychain-resident key. The encrypted blob lives in `~/Library/Application Support/obsidian/`; a casual read of it yields ciphertext. |
-| **Windows** | User-scoped DPAPI | Real — tied to your Windows user account. A different account on the same machine cannot decrypt. |
-| **Linux** | libsecret / GNOME Keyring / KWallet | Real **if** a secret service is available. **If it isn't, Electron falls back to basic obfuscation — not real encryption.** Linux users without a configured keyring should rely on full-disk encryption instead. |
-
-**Best practices**:
-
-- **Don't share `data.json` or your vault's `.obsidian/` folder** with anyone — even though tokens aren't in there anymore, your settings, vault id, and per-device backup state still are.
-- **In-Obsidian threat model**: any other plugin running in the same Obsidian instance can read your token by calling `app.secretStorage.getSecret('archivist-dropbox-tokens')`. Obsidian does not isolate secrets per plugin. Only install plugins you trust.
-- **Multi-device sync**: Tokens are per-machine — each device authenticates separately, by design. Obsidian Sync replicates only `data.json` (settings + vault id), which is intentional. Other vault-syncing tools (iCloud, Syncthing, Dropbox Desktop) will replicate `.obsidian/plugins/archivist/` files (the local backup index, the pending-changes queue, the device file and the local manifest cache) but **not** your tokens, since those live in your OS keychain. [PRIVACY.md → Local data](PRIVACY.md#local-data) lists each file and how to exclude it.
-- **If you suspect a token leak**, click *Disconnect Dropbox* in Settings (this revokes the token server-side) and reconnect. You can also revoke from <https://www.dropbox.com/account/connected_apps>.
-- **If you sync the `Apps/Archivist/` folder locally** (e.g. via the Dropbox Desktop app's selective-sync) consider excluding it if disk space is tight — the backup data has nothing useful for live work, only for the standalone CLI's break-glass recovery.
-
-**Upgrading from earlier versions**: 0.7.x and earlier stored tokens in `<vault>/.obsidian/plugins/obsidian-archivist/tokens.json` (plaintext + `chmod 0o600` on desktop). On your first start with 0.8.0 Archivist reads that file once, writes its contents into the encrypted secret store, and deletes it. No re-authentication is required. If you want to confirm the legacy file is gone, check the plugin's folder after restarting.
-
-## Already using Aut-O-Backups?
-
-There's another Obsidian community plugin that also backs up to Dropbox: [Aut-O-Backups](https://github.com/ryanpcmcquen/obsidian-dropbox-backups) by ryanpcmcquen (plugin id `obsidian-dropbox-backups`). The two are independent — they're separate Dropbox apps, talking to separate folders, with no shared state. So **running both isn't dangerous**, but it backs up the same vault twice and burns double the CPU + bandwidth for no benefit. Archivist will show a one-time advisory if it detects Aut-O-Backups enabled, suggesting you pick one.
-
-If you decide to switch from Aut-O-Backups to Archivist:
-
-1. **Disable Aut-O-Backups** in Settings → Community plugins.
-2. **Set up Archivist** (see *Setup* above).
-3. Once you've verified Archivist is backing up reliably, **uninstall Aut-O-Backups** and **delete its old backup folder on Dropbox** (it's not migrated — the storage layouts are incompatible).
-
-### Differences worth knowing about
-
-| | Aut-O-Backups | Archivist |
-|---|---|---|
-| **Storage layout** | One copy of every vault file written into Dropbox at every backup | Content-addressed blobs (SHA-256) + per-snapshot manifests |
-| **Deduplication** | None — every backup uploads everything again | Identical files uploaded once across all snapshots |
-| **Renames** | Treated as new file (re-upload at the new path) | Tracked as a manifest entry, no new bytes |
-| **Retention** | Manual (you delete old backups yourself) | Hierarchical (recent / never-prune / daily / monthly + safety floor) with garbage collection |
-| **Per-file restore** | Manual: copy a file out of the latest backup folder | Backup Browser tab + *Show history of current file* command |
-| **Recovery without the plugin** | Files are plain copies on Dropbox — open the folder | Standalone Node CLI (`scripts/restore.mjs`) reconstructs any snapshot from a local Dropbox-mirrored folder. See [docs/usage.md](docs/usage.md) |
-| **Storage growth** | Grows linearly with backup count × vault size | Grows with unique-content additions, capped by retention |
-| **Failure mode if left unattended** | Storage fills the Dropbox account | 3-tier retention prunes old data automatically; backups pause if a hard storage cap is reached |
-
-Whichever plugin you pick, **never trust a backup you haven't restored** — try a recovery on both before deciding.
-
-## Troubleshooting
-
-Common-issue recovery, log-capture instructions, and the bug-report
-checklist live in [docs/troubleshooting.md](docs/troubleshooting.md).
-For Dropbox-side corruption scenarios (broken chain, repair commands,
-GC lock cleanup), see
-[docs/troubleshooting/dropbox-corruption.md](docs/troubleshooting/dropbox-corruption.md).
-For the "I'm pointing this vault at an existing Dropbox folder" /
-vault-id adoption flow, see
-[docs/operations/connecting-existing-backup.md](docs/operations/connecting-existing-backup.md).
-
-## Standalone Restore CLI
-
-Every release ships a zero-dependency Node script — `scripts/restore.mjs` — that can reconstruct any snapshot from your **local** Dropbox-synced folder. No Obsidian, no plugin, no internet, no `npm install`. Just `node` 18+ and the bytes on your disk.
-
-This is your **break-glass recovery tool**. The full walkthrough — where to get the script, `--at` selectors, dry-run / verify modes, current limitations — is in **[docs/usage.md](docs/usage.md)**.
+Your Dropbox tokens are kept in Obsidian's encrypted secret store, not in `data.json`, and are not synced. Details on
+Dropbox scopes, token storage per OS and the files Archivist keeps on your device in [PRIVACY.md](PRIVACY.md); security
+reporting in [SECURITY.md](SECURITY.md).
 
 ## Installation
 
-Open Obsidian **Settings → Community Plugins → Browse**, search for
-**Archivist**, click **Install**, then **Enable**.
+Archivist requires Obsidian 1.14.4 or later (desktop only) and a Dropbox account. In Obsidian, open **Settings →
+Community plugins → Browse**, search for **Archivist**, install and enable it, then follow
+[Getting started](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/getting-started.md). Manual install,
+BRAT and updates: [Installation](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/installation.md).
 
-Archivist 0.12.0 and later need **Obsidian 1.14.4 or newer**. On older
-Obsidian, Community Plugins offers only the last 0.11.x release, and that
-install receives no further updates. Update Obsidian to 1.14.4 or newer to
-get 0.12.0 and later.
-
-For manual install, BRAT (unreleased main builds), prerequisites,
-verification, and update mechanics, see
-[docs/installation.md](docs/installation.md).
-
-## Release notes
-
-Per-version changes are tracked in [CHANGELOG.md](CHANGELOG.md). The latest release is also pinned at the top of the [GitHub Releases page](https://github.com/MMoMM-org/obsidian-archivist/releases).
-
-## Issue tracker / contact
-
-Bug reports + feature requests: <https://github.com/MMoMM-org/obsidian-archivist/issues>.
-The information to include in a bug report is summarised in
-[docs/troubleshooting.md#getting-help](docs/troubleshooting.md#getting-help).
-
-**Don't paste your `data.json`** — it contains your vault id and
-settings. (Dropbox tokens live in Obsidian's encrypted secret store,
-not in any file in the plugin folder; on 0.7.x installs that haven't
-restarted under 0.8.0 yet, also avoid pasting any `tokens.json` that
-may still be present.)
-
-Security issues: please email the maintainer (see `package.json` author field) instead of filing a public issue.
-
-## Development
-
-```bash
-git clone https://github.com/MMoMM-org/obsidian-archivist.git
-cd obsidian-archivist
-git config core.hooksPath .githooks
-npm install
-npm run dev       # Watch mode
-npm run build     # Production build
-npm test          # Run tests
-npm run lint      # Lint
-npm run typecheck # TypeScript only
-npm audit         # Dependency audit
-```
-
-<!-- doc-product:documentation:start -->
 ## Documentation
 
-- [Installation](docs/installation.md) — Walks a first-time user through installing Archivist on their Obsidian vault, verifying the installation, and knowing when to update.
-- [Configuration](docs/configuration.md) — Every configuration setting available in Archivist, grouped by the sections that appear in the Obsidian settings tab.
-- [Usage](docs/usage.md) — Currently scoped: restore flows.
-- [Troubleshooting](docs/troubleshooting.md) — Top-level troubleshooting index.
-- [Architecture overview — how Archivist actually works](docs/architecture-overview.md) — User-facing primer on the moving parts.
-- [Commands reference](docs/commands-reference.md) — Every command Archivist contributes to the Obsidian command palette.
-- [Future Features](docs/future-features.md) — Backlog of post-V1 enhancements that have a clear motivating use case but are intentionally deferred.
-- [Settings reference](docs/settings-reference.md) — Hand-authored companion to [Configuration](docs/configuration.md).
-<!-- doc-product:documentation:end -->
+All pages are listed in the [documentation index](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/README.md).
+
+- [Installation](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/installation.md): install Archivist, verify it and keep it updated.
+- [Getting started](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/getting-started.md): from installing to the first backup and a test restore.
+- [Usage](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/usage.md): restore a file, browse snapshots, and the standalone restore CLI.
+- [Settings](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/configuration.md): every setting, section by section.
+- [Commands reference](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/commands-reference.md): every command Archivist adds to the command palette.
+- [Retention guide](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/operations/retention-guide.md): how the retention tiers work and how to tune them.
+- [Architecture overview](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/architecture-overview.md): how backups are stored on Dropbox and why.
+- [Migrating from Aut-O-Backups](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/migrating-from-aut-o-backups.md): differences and how to switch.
+- [Troubleshooting](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/troubleshooting.md): common problems by symptom, and what to include in a bug report.
+
+Changes per version are in [CHANGELOG.md](CHANGELOG.md). Building Archivist from source and the test setup:
+[Development](https://github.com/MMoMM-org/obsidian-archivist/blob/main/docs/development.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT - see [LICENSE](LICENSE)

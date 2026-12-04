@@ -1,6 +1,6 @@
 # Privacy Policy — Archivist for Obsidian
 
-_Last updated: 2026-11-29. Added the "Local data" section, which lists the files Archivist keeps on your device, including the local manifest cache (`manifest-cache/`, issue #134). On 2026-05-13 the "Security of local credentials" section was rewritten for ADR-21: Archivist now uses Obsidian's encrypted secret store (Electron `safeStorage`) instead of an on-disk `tokens.json`. Earlier versions of this policy (covering Archivist 0.7.x and earlier) described the plaintext-file behavior._
+_Last updated: 2026-12-04. Corrected the Dropbox scopes to the four Archivist requests (`account_info.read` was missing) and added the "Network hosts" section. On 2026-11-29 added the "Local data" section, which lists the files Archivist keeps on your device, including the local manifest cache (`manifest-cache/`, issue #134). On 2026-05-13 the "Security of local credentials" section was rewritten for ADR-21: Archivist now uses Obsidian's encrypted secret store (Electron `safeStorage`) instead of an on-disk `tokens.json`. Earlier versions of this policy (covering Archivist 0.7.x and earlier) described the plaintext-file behavior._
 
 ## TL;DR
 
@@ -17,18 +17,33 @@ Archivist is an offline-first, zero-telemetry Obsidian community plugin. Your va
 
 - **No telemetry.** No usage events, crash reports, or analytics are sent anywhere. The plugin does not call any domain other than Dropbox.
 - **No third-party tracking.** No advertising IDs, cookies, or fingerprinting.
-- **No sharing.** Archivist never invites anyone to anything. The Dropbox scopes requested do not include `sharing.*` or `account_info.*`.
+- **No sharing.** Archivist never invites anyone to anything. The Dropbox scopes requested do not include `sharing.*`.
 - **No access to the rest of your Dropbox.** The Dropbox app is registered in "App folder" mode, which restricts it to `/Apps/Archivist/` regardless of what our code does. Archivist cannot read or modify any other file in your Dropbox account.
 
 ## Dropbox permissions requested
 
-When you connect Archivist to Dropbox, the OAuth consent screen will ask you to grant three scopes, all limited to the `/Apps/Archivist/` folder:
+When you connect Archivist to Dropbox, the OAuth consent screen asks you to grant four scopes. The three `files.*` scopes are limited to the `/Apps/Archivist/` folder:
 
 | Scope | Why |
 |---|---|
 | `files.content.write` | Upload backups; delete them during retention/garbage-collection |
 | `files.content.read` | Download files when you restore |
-| `files.metadata.read` | List which backups exist |
+| `files.metadata.read` | List which backups exist, and find unused content during garbage collection |
+| `account_info.read` | Show the connected account's email address in Settings, so you can confirm which account is connected |
+
+`files.metadata.write` is not requested: Archivist never moves, copies or creates folders through the API.
+
+## Network hosts
+
+Archivist connects to these hosts and only these.
+
+| Host | Purpose |
+|---|---|
+| `api.dropboxapi.com` | OAuth token exchange and the JSON metadata API |
+| `content.dropboxapi.com` | Uploads and downloads |
+| `www.dropbox.com` | The OAuth sign-in page, opened in your browser |
+
+If you see Archivist contacting any other host, that is a bug: please report it.
 
 You can revoke access at any time via Dropbox's own app settings page (https://www.dropbox.com/account/connected_apps) or by clicking Disconnect in the plugin's Settings.
 
@@ -43,6 +58,7 @@ Archivist stores your Dropbox tokens via Obsidian's `SecretStorage` API (`app.se
 Two important caveats:
 
 - **In-Obsidian process boundary**: Any other plugin running inside the same Obsidian instance can read your token by calling `app.secretStorage.getSecret('archivist-dropbox-tokens')`. Obsidian does not isolate secrets per plugin. Only install plugins from sources you trust, and review the source of plugins that handle sensitive data.
+- **Upgrading from 0.7.x and earlier**: those versions stored the tokens in `tokens.json` in the plugin folder (plaintext, `chmod 0o600` on desktop). On the first start with 0.8.0 or later Archivist moves them into the secret store and deletes the file; no new sign-in is needed.
 - **Sustained local attacker**: Malware running as your user can in principle extract both the master key (via the keychain API or DPAPI as your user) and the encrypted blob, then decrypt offline. If you suspect a compromise, click **Disconnect Dropbox** in Settings to revoke the refresh token server-side — that immediately renders any leaked copy useless.
 
 ## Local data
