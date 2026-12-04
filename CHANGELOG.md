@@ -1,3 +1,9 @@
+## [0.17.0](https://github.com/MMoMM-org/obsidian-archivist/compare/0.16.0...0.17.0) (2026-12-04)
+
+### Features
+
+* **backup:** reuse stored content in full backups ([#178](https://github.com/MMoMM-org/obsidian-archivist/issues/178)) ([#184](https://github.com/MMoMM-org/obsidian-archivist/issues/184)) ([d678307](https://github.com/MMoMM-org/obsidian-archivist/commit/d6783077750a55524b7c379029a2f6d27dc0e8b8))
+
 ## [0.16.0](https://github.com/MMoMM-org/obsidian-archivist/compare/0.15.3...0.16.0) (2026-12-02)
 
 ### Features
