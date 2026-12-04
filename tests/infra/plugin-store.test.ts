@@ -500,7 +500,7 @@ describe('PluginStore.loadSettings partial/corrupt fallback contract', () => {
     expect(logger.warnCalls.some((c) => c.message === 'settings_corrupt')).toBe(true);
   });
 
-  it('an invalid schedule.chain_limit_incs becomes 200 without resetting other settings or writing .bak', async () => {
+  it('an invalid schedule.chain_limit_incs becomes 150 without resetting other settings or writing .bak', async () => {
     const adapter = makeFakeAdapter();
     const plugin = makePlugin(adapter);
     const logger = makeTestLogger();
@@ -511,11 +511,11 @@ describe('PluginStore.loadSettings partial/corrupt fallback contract', () => {
       retention: { ...DEFAULT_SETTINGS.retention, daily_days: 45 },
       schedule: { ...DEFAULT_SETTINGS.schedule, inc_interval_minutes: 30, chain_limit_incs: 9999 },
     };
-    plugin._data = { schema_version: '1.2', settings: stored };
+    plugin._data = { schema_version: '1.3', settings: stored };
 
     const loaded = await store.loadSettings();
 
-    expect(loaded).toEqual({ ...stored, schedule: { ...stored.schedule, chain_limit_incs: 200 } });
+    expect(loaded).toEqual({ ...stored, schedule: { ...stored.schedule, chain_limit_incs: 150 } });
     expect(adapter.files.has(`${PLUGIN_DIR}/data.json.bak`)).toBe(false);
     expect(logger.warnCalls.some((c) => c.message === 'settings_corrupt')).toBe(false);
   });

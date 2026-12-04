@@ -51,9 +51,10 @@ function readFixture(): Json {
 }
 
 /**
- * The fixture's 0.11.x (schema 1.1) settings after the 1.1 → 1.2 migration
- * (spec 004): every stored value kept, `schedule.chain_limit_incs` added at
- * its default. The fixture itself stays at 1.1 — it is the upgrade input.
+ * The fixture's 0.11.x (schema 1.1) settings after the 1.1 → 1.2 → 1.3
+ * migrations (spec 004, spec 005): every stored value kept,
+ * `schedule.chain_limit_incs` added at its default. The fixture itself stays
+ * at 1.1 — it is the upgrade input.
  */
 function migrated(settings: unknown): Json {
   const s = structuredClone(settings) as Json;
@@ -301,7 +302,7 @@ const CONTROLS: readonly ControlCase[] = [
   { key: 'schedule.full_day_of_week', shown: '3', write: '5', stored: 5 },
   { key: 'schedule.full_time_of_day', shown: '02:30', write: '04:10', stored: '04:10' },
   { key: 'schedule.inc_interval_minutes', shown: '30', write: '60', stored: 60 },
-  // Schema 1.2 (spec 004): absent from the 1.1 fixture, shown at the migrated default.
+  // Schema 1.2 (spec 004): absent from the 1.1 fixture, shown at the migrated default (150 since 1.3).
   { key: 'schedule.chain_limit_incs', shown: CHAIN_LIMIT_DEFAULT, write: 120, stored: 120 },
   { key: 'schedule.startup_grace_minutes', shown: 20, write: 30, stored: 30 },
   { key: 'schedule.quiet_after_event_minutes', shown: 5, write: 10, stored: 10 },
@@ -376,10 +377,10 @@ describe('0.11.x data.json fixture', () => {
 
   it('loads through PluginStore.loadSettings with every value kept, without the corrupt-settings fallback', async () => {
     const h = await bootFromFixture();
-    // Upgrade loses nothing: fixture values + the schema 1.2 chain limit default.
+    // Upgrade loses nothing: fixture values + the chain limit at the schema 1.3 default.
     expect(h.loaded).toEqual(migrated(readFixture().settings));
-    expect(h.loaded.schema_version).toBe('1.2');
-    expect(h.loaded.schedule.chain_limit_incs).toBe(200);
+    expect(h.loaded.schema_version).toBe('1.3');
+    expect(h.loaded.schedule.chain_limit_incs).toBe(150);
     expect(h.logger.warn).not.toHaveBeenCalled();
   });
 });
@@ -523,7 +524,7 @@ describe('ArchivistSettingTab from a 0.11.x data.json — values', () => {
 
       const after = h.disk.read();
       expect(at(after.settings, key)).toEqual(stored);
-      // The first save persists the 1.1 → 1.2 migration alongside the edit.
+      // The first save persists the 1.1 → 1.3 migration alongside the edit.
       expect(after.settings).toEqual(withPath(migrated(before.settings), key, stored));
       expect(after.vault_id).toBe(before.vault_id);
       expect(after.schema_version).toBe(CURRENT_SETTINGS_SCHEMA);

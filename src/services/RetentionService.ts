@@ -3,6 +3,10 @@
 // PERF-C1: reads only snapshot_index.json — never downloads individual manifest
 // bodies during the happy path. The 2-second SLO depends on this invariant.
 //
+// Abort (spec 005 ADR-10): runIfDue/runNow take an optional signal that is
+// checked before each snapshot delete. An aborted run triggers no GC and does
+// not advance last_retention_at, so retention is due again at the next start.
+//
 // ROB-002: triggerGcSweep is fire-and-forget. RetentionService never awaits it.
 // Phase 7 wires MaintenanceScheduler → RetentionService.runIfDue() and supplies
 // the triggerGcSweep callback that calls GCService.sweep().
@@ -30,7 +34,8 @@ export type RetentionState =
   | 'pruned'
   | 'no_op_fresh'
   | 'no_op_all_kept'
-  | 'all_deletes_failed';
+  | 'all_deletes_failed'
+  | 'aborted';
 
 export interface RetentionResult {
   ran: boolean;
@@ -112,7 +117,7 @@ export class RetentionService {
     this.clock = deps.now ?? (() => new Date());
   }
 
-  async runIfDue(now: Date = this.clock()): Promise<RetentionResult> {
+  async runIfDue(now: Date = this.clock(), signal?: AbortSignal): Promise<RetentionResult> {
     const localIndex = await this.pluginStore.loadIndex();
     if (!localIndex) {
       return { ran: false, pruned_ids: [], failed_deletes: [], state: 'no_op_fresh' };
@@ -122,7 +127,7 @@ export class RetentionService {
       return { ran: false, pruned_ids: [], failed_deletes: [], state: 'skipped_throttle' };
     }
 
-    return this._runEvaluation(localIndex, now);
+    return this._runEvaluation(localIndex, now, signal);
   }
 
   /**
@@ -130,18 +135,23 @@ export class RetentionService {
    * "Run retention now" command so users (and tests) can force a real
    * retention pass without waiting for the next scheduled tick. Updates
    * `last_retention_at` like the regular path, so a subsequent automatic
-   * run is once again gated by the 24h window after this call returns.
+   * run is once again gated by the 24h window after this call returns
+   * (not when the run was aborted through `signal`).
    */
-  async runNow(now: Date = this.clock()): Promise<RetentionResult> {
+  async runNow(now: Date = this.clock(), signal?: AbortSignal): Promise<RetentionResult> {
     const localIndex = await this.pluginStore.loadIndex();
     if (!localIndex) {
       return { ran: false, pruned_ids: [], failed_deletes: [], state: 'no_op_fresh' };
     }
-    return this._runEvaluation(localIndex, now);
+    return this._runEvaluation(localIndex, now, signal);
   }
 
   /** Common path shared by runIfDue (post-throttle) and runNow. */
-  private async _runEvaluation(localIndex: LocalIndex, now: Date): Promise<RetentionResult> {
+  private async _runEvaluation(
+    localIndex: LocalIndex,
+    now: Date,
+    signal: AbortSignal | undefined,
+  ): Promise<RetentionResult> {
     const settings = await this.pluginStore.loadSettings();
     const index = await this.loadOrRebuildIndex();
 
@@ -151,9 +161,11 @@ export class RetentionService {
     }
 
     const keepSet = this.computeKeepSet(index, settings, now);
-    const { pruned, failed } = await this.pruneSnapshots(index, keepSet);
+    const { pruned, failed, aborted } = await this.pruneSnapshots(index, keepSet, signal);
 
-    await this.persistTimestamp(localIndex, now);
+    // An aborted pass is incomplete: leave last_retention_at alone so the
+    // remaining snapshots are pruned at the next start, not 24h later.
+    if (!aborted) await this.persistTimestamp(localIndex, now);
 
     if (pruned.length > 0) {
       // Drop the in-memory snapshot list ManifestCache holds — otherwise
@@ -167,16 +179,18 @@ export class RetentionService {
           code: errCode(err),
         });
       }
-      try {
-        void this.triggerGcSweep?.();
-      } catch (err) {
-        this.logger.warn('gc_sweep_trigger_failed', {
-          code: errCode(err),
-        });
+      if (!aborted) {
+        try {
+          void this.triggerGcSweep?.();
+        } catch (err) {
+          this.logger.warn('gc_sweep_trigger_failed', {
+            code: errCode(err),
+          });
+        }
       }
     }
 
-    const state: RetentionState = resolveState(pruned, failed);
+    const state: RetentionState = aborted ? 'aborted' : resolveState(pruned, failed);
 
     return { ran: true, pruned_ids: pruned, failed_deletes: failed, state };
   }
@@ -285,13 +299,19 @@ export class RetentionService {
   private async pruneSnapshots(
     index: SnapshotIndex,
     keepSet: Set<string>,
-  ): Promise<{ pruned: string[]; failed: string[] }> {
+    signal: AbortSignal | undefined,
+  ): Promise<{ pruned: string[]; failed: string[]; aborted: boolean }> {
     const allIds = new Set(index.snapshots.map((s) => s.id));
     const pruneIds = [...allIds].filter((id) => !keepSet.has(id));
     const pruned: string[] = [];
     const failed: string[] = [];
 
     for (const id of pruneIds) {
+      if (signal?.aborted) {
+        this.logger.info('retention_aborted', { pruned_count: pruned.length });
+        return { pruned, failed, aborted: true };
+      }
+
       try {
         await this.dropbox.deleteV2(snapshotPath({ vault_prefix: this.vaultPrefix, id }));
         await this.snapshotIndexStore.remove(id);
@@ -306,7 +326,7 @@ export class RetentionService {
       }
     }
 
-    return { pruned, failed };
+    return { pruned, failed, aborted: false };
   }
 
   private async persistTimestamp(localIndex: LocalIndex, now: Date): Promise<void> {

@@ -134,10 +134,11 @@ export class RepairService {
   /**
    * Trigger a GC sweep outside the retention schedule. Returns the raw
    * `GCResult` from `GCService.sweep()` so callers can surface
-   * skipped_locked / skipped_no_index / swept distinctly.
+   * skipped_locked / skipped_no_index / swept distinctly. `signal` is handed
+   * to the sweep, which stops before its next delete once it is aborted.
    */
-  async gcOrphanContent(): Promise<GCResult> {
-    return this.deps.gcService.sweep();
+  async gcOrphanContent(signal?: AbortSignal): Promise<GCResult> {
+    return this.deps.gcService.sweep(signal);
   }
 
   // ---------------------------------------------------------------------------

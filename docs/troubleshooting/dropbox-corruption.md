@@ -169,6 +169,11 @@ Dropbox folder size doesn't shrink after old snapshots are pruned.
 `<prefix>/content/` are reclaimed by the GC sweep, which is a separate
 asynchronous trigger. If the sweep was interrupted (network failure,
 plugin disabled mid-sweep) or if `gc_lock` is stuck, blobs can pile up.
+A sweep that is running when Obsidian closes or the plugin is disabled
+stops before its next delete (`gc_aborted` in the log); the blobs it
+did not reach stay until the next sweep. The sweep also waits
+while a backup is running on this device, so right after a long backup
+the space may not be freed yet.
 
 **Repair.**
 

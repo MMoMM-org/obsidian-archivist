@@ -4,15 +4,18 @@ import { ConfigError, configInvalid } from './Errors';
 // ROB-006: schema_version is a string literal union — one entry per schema
 // shape, not a freewheeling string. Each version introduced here MUST have a
 // matching migration in SETTINGS_MIGRATIONS below.
-export type SettingsSchemaVersion = '1.0' | '1.1' | '1.2';
-export const CURRENT_SETTINGS_SCHEMA: SettingsSchemaVersion = '1.2';
+export type SettingsSchemaVersion = '1.0' | '1.1' | '1.2' | '1.3';
+export const CURRENT_SETTINGS_SCHEMA: SettingsSchemaVersion = '1.3';
 
 // Chain limit (spec 004 ADR-5): chain length in INCs at which the next INC is
 // promoted to a FULL. Bounds keep restores cheap (upper) without forcing
-// frequent expensive FULLs (lower).
+// frequent expensive FULLs (lower). The default dropped from 200 to 150 in
+// schema 1.3 (spec 005 ADR-6).
 export const CHAIN_LIMIT_MIN = 50;
 export const CHAIN_LIMIT_MAX = 500;
-export const CHAIN_LIMIT_DEFAULT = 200;
+export const CHAIN_LIMIT_DEFAULT = 150;
+/** Default of schema 1.2; the 1.2 → 1.3 migration moves it to CHAIN_LIMIT_DEFAULT. */
+const CHAIN_LIMIT_DEFAULT_V1_2 = 200;
 
 export interface RetentionSettings {
   /**
@@ -119,6 +122,21 @@ export const SETTINGS_MIGRATIONS: SettingsMigration[] = [
         schema_version: '1.2',
         schedule: { chain_limit_incs: CHAIN_LIMIT_DEFAULT, ...schedule },
       };
+    },
+  },
+  // 1.2 → 1.3: the chain-limit default drops from 200 to 150 (spec 005
+  // ADR-6). A stored 200 is indistinguishable from the old default and moves
+  // to 150; every other value is kept (normalizeChainLimit still repairs
+  // invalid ones).
+  {
+    from: '1.2',
+    to: '1.3',
+    migrate: (old: Record<string, unknown>): Record<string, unknown> => {
+      const next: Record<string, unknown> = { ...old, schema_version: '1.3' };
+      if (isObject(old.schedule) && old.schedule.chain_limit_incs === CHAIN_LIMIT_DEFAULT_V1_2) {
+        next.schedule = { ...old.schedule, chain_limit_incs: CHAIN_LIMIT_DEFAULT };
+      }
+      return next;
     },
   },
 ];
@@ -269,7 +287,7 @@ export function isPluginSettings(v: unknown): v is PluginSettings {
 // ---------------------------------------------------------------------------
 // Parse + migrate
 
-const KNOWN_VERSIONS: readonly string[] = ['1.0', '1.1', '1.2'];
+const KNOWN_VERSIONS: readonly string[] = ['1.0', '1.1', '1.2', '1.3'];
 
 /**
  * Replaces a missing, non-integer or out-of-range `schedule.chain_limit_incs`

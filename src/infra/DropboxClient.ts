@@ -10,7 +10,8 @@
 //   - 507 short-circuits (QuotaExceededError, non-retryable).
 //   - Malformed JSON on manifest endpoints is CorruptionError — on other
 //     JSON endpoints it's NetworkError (treat as transient glitch).
-//   - listFolder auto-paginates via list_folder/continue.
+//   - listFolder auto-paginates via list_folder/continue; listFolderMeasured
+//     also reports the page count.
 //   - uploadLarge picks single-shot vs upload_session based on singleShotMaxBytes.
 //   - PROACTIVE rate limiting: a token bucket (default 8 req/s, 15 burst)
 //     gates every SDK call. Smooths bursts so a 4-way parallel upload of a
@@ -141,6 +142,12 @@ export interface ListFolderEntry {
   server_modified?: string;
   content_hash?: string;
   tag: 'file' | 'folder' | 'deleted';
+}
+
+/** A folder listing plus the number of list requests (pages) it took. */
+export interface MeasuredListing {
+  entries: ListFolderEntry[];
+  requests: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -489,22 +496,33 @@ export class DropboxClient {
   }
 
   async listFolder(path: string, opts?: { recursive?: boolean }): Promise<ListFolderEntry[]> {
+    return (await this.listFolderMeasured(path, opts)).entries;
+  }
+
+  /**
+   * `listFolder` plus the number of list requests it took (#178). `requests`
+   * counts the pages of the successful attempt only: a retried attempt starts
+   * over, and its pages are not added.
+   */
+  async listFolderMeasured(path: string, opts?: { recursive?: boolean }): Promise<MeasuredListing> {
     return await this.runOp(
       async () => {
         const first = await this.sdk.filesListFolder({ path: normalizeApiPath(path), recursive: opts?.recursive ?? false });
 
-        const out: ListFolderEntry[] = first.result.entries.map(normalizeEntry);
+        const entries: ListFolderEntry[] = first.result.entries.map(normalizeEntry);
+        let requests = 1;
         let cursor = first.result.cursor;
         let hasMore = first.result.has_more;
 
         while (hasMore) {
           const next = await this.sdk.filesListFolderContinue({ cursor });
-          for (const entry of next.result.entries) out.push(normalizeEntry(entry));
+          requests++;
+          for (const entry of next.result.entries) entries.push(normalizeEntry(entry));
           cursor = next.result.cursor;
           hasMore = next.result.has_more;
         }
 
-        return out;
+        return { entries, requests };
       },
       { endpoint: 'files_list_folder' },
     );

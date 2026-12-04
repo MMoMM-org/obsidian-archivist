@@ -29,7 +29,7 @@ incrementals overnight".
   running an incremental. Real backups only happen if the change detector
   has observed at least one vault edit since the last commit — quiet
   intervals are skipped without touching Dropbox.
-- **Full backup after incremental backups** (default 200, range 50–500,
+- **Full backup after incremental backups** (default 150, range 50–500,
   whole numbers only) caps the length of a backup chain. A chain is one
   full backup plus the incremental backups that follow it. Once the
   current chain holds this many incremental backups, the next backup
@@ -41,12 +41,18 @@ incrementals overnight".
   restore a version, Archivist reads every manifest from that version
   back to its full backup — at most limit + 1 manifests. A lower value
   keeps restores and the Backup Browser fast; a higher value means fewer
-  full backups. A full backup currently re-uploads every file in the
-  vault (tracked in
-  [#178](https://github.com/MMoMM-org/obsidian-archivist/issues/178)),
-  which is why the default is 200 rather than lower. Lower it if
-  restores feel slow on a large vault with frequent edits; raise it if
-  full backups take too long or use too much bandwidth.
+  full backups. A full backup uploads only content that is not on
+  Dropbox yet: on a vault that is already backed up it reads and hashes
+  every file, checks what is stored and writes a new manifest, but
+  uploads little or nothing. Full backups are therefore cheap enough
+  for a default of 150. Lower it if restores feel slow on a large vault
+  with frequent edits; raise it if full backups still take too long,
+  for example on a very large vault where reading every file is slow.
+
+  Earlier versions used a default of 200 because a full backup then
+  uploaded every file again. On update a stored value of 200 is changed
+  to 150 once; any other value is kept. If you chose 200 on purpose,
+  set it again.
 
   A change applies from the next backup on. If the current chain is
   already longer than the new value, the next backup is a full backup.
@@ -73,9 +79,10 @@ matches one of the profiles below.
   change detector as often.
 - **Large vault (5 000+ files, lots of attachments).** Raise
   `chunk_size_mb` to 16 or 32 if you have generous upload bandwidth —
-  fewer round-trips per large file. Every full backup re-uploads the
-  whole vault, so keep `full_cadence` weekly and leave
-  `chain_limit_incs` at the default unless restores are slow. Watch
+  fewer round-trips per large file. A full backup uploads only content
+  that is not on Dropbox yet, but it still reads and hashes every file,
+  so keep `full_cadence` weekly and leave `chain_limit_incs` at the
+  default unless restores are slow. Watch
   *Estimated storage in use* in the settings tab; tune retention windows
   if it climbs faster than expected.
 - **Bandwidth-constrained (slow upload, metered connection).** Turn

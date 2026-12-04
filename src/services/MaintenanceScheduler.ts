@@ -4,9 +4,17 @@
 // The caller resumes READY state; retention runs in the background.
 // Errors from runRetention are caught, logged, and NOT propagated.
 // onunload() cancels any in-flight job via AbortController.
+//
+// Spec 005, ADR-3: with `runExclusive` injected (main.ts routes it through the
+// JobQueue), retention and the `last_retention_at` save form one exclusive
+// job. The save starts from a LocalIndex loaded after retention finished: the
+// job may have waited behind a backup that changed the index in the meantime.
+// A retention run that was aborted writes no `last_retention_at`, so it is
+// due again at the next start.
 
 import type { LocalIndex } from '../model/Index';
 import type { Logger } from '../infra/Logger';
+import { JobQueueClosedError } from './JobQueue';
 
 const RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
@@ -24,7 +32,17 @@ export interface MaintenanceSchedulerDeps {
   logger: Logger;
   /** Injectable for tests — defaults to Date.now(). */
   now?: () => number;
+  /**
+   * Runs `job` when nothing else that touches backup data is running, and
+   * resolves or rejects with its result. `signal` aborts when the job should
+   * stop. Without it the job runs at once.
+   */
+  runExclusive?: <T>(job: (signal: AbortSignal) => Promise<T>) => Promise<T>;
 }
+
+type RunExclusive = NonNullable<MaintenanceSchedulerDeps['runExclusive']>;
+
+const runAtOnce: RunExclusive = (job) => job(new AbortController().signal);
 
 export class MaintenanceScheduler {
   private readonly runRetention: (signal: AbortSignal) => Promise<void>;
@@ -32,6 +50,7 @@ export class MaintenanceScheduler {
   private readonly saveIndex: (index: LocalIndex) => Promise<void>;
   private readonly logger: Logger;
   private readonly now: () => number;
+  private readonly runExclusive: RunExclusive;
 
   private abortController: AbortController = new AbortController();
   private subscribers: Array<(event: MaintenanceEvent) => void> = [];
@@ -42,6 +61,7 @@ export class MaintenanceScheduler {
     this.saveIndex = deps.saveIndex;
     this.logger = deps.logger;
     this.now = deps.now ?? (() => Date.now());
+    this.runExclusive = deps.runExclusive ?? runAtOnce;
   }
 
   /** Subscribe to MAINTENANCE state events. Returns an unsubscribe function. */
@@ -61,7 +81,7 @@ export class MaintenanceScheduler {
     if (!this.isDue(index.last_retention_at)) return;
 
     // Post the job without awaiting — caller returns to READY state immediately.
-    void this.runJob(index);
+    void this.runJob();
   }
 
   /** Cancel any in-flight maintenance job. */
@@ -79,18 +99,45 @@ export class MaintenanceScheduler {
     return this.now() - lastMs > RETENTION_INTERVAL_MS;
   }
 
-  private async runJob(index: LocalIndex): Promise<void> {
-    this.abortController = new AbortController();
-    this.emit({ type: 'MAINTENANCE_STARTED' });
-    const signal = this.abortController.signal;
+  private async runJob(): Promise<void> {
+    try {
+      await this.runExclusive((exclusiveSignal) => this.retainAndStamp(exclusiveSignal));
+    } catch (err) {
+      // retainAndStamp handles its own errors, so only runExclusive rejects here.
+      if (err instanceof JobQueueClosedError) {
+        // Plugin unload dropped the job before it started; due again next start.
+        this.logger.debug('maintenance_retention_dropped', { code: err.code });
+        return;
+      }
+      this.logger.error('maintenance_retention_failed', {
+        error: err instanceof Error ? err : new Error(String(err)),
+      });
+    }
+  }
 
+  /** The exclusive job: retention, then the `last_retention_at` stamp. Never rejects. */
+  private async retainAndStamp(exclusiveSignal: AbortSignal): Promise<void> {
+    // One signal for retention: aborted by onunload() or by the exclusive runner.
+    const abortController = new AbortController();
+    this.abortController = abortController;
+    if (exclusiveSignal.aborted) abortController.abort();
+    else exclusiveSignal.addEventListener('abort', () => abortController.abort(), { once: true });
+    const signal = abortController.signal;
+
+    this.emit({ type: 'MAINTENANCE_STARTED' });
     try {
       await this.runRetention(signal);
-      const updated: LocalIndex = {
-        ...index,
+      if (signal.aborted) {
+        this.logger.debug('maintenance_retention_aborted');
+        this.emit({ type: 'MAINTENANCE_FAILED' });
+        return;
+      }
+      // Loaded now, not before the job: it may have waited behind a backup.
+      const fresh = await this.loadIndex();
+      await this.saveIndex({
+        ...fresh,
         last_retention_at: new Date(this.now()).toISOString(),
-      };
-      await this.saveIndex(updated);
+      });
       this.emit({ type: 'MAINTENANCE_DONE' });
     } catch (err) {
       this.logger.error('maintenance_retention_failed', {

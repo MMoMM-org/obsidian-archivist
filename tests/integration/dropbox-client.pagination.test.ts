@@ -154,3 +154,90 @@ describe('DropboxClient.listFolder — pagination contract', () => {
     expect(result).toHaveLength(5);
   });
 });
+
+// ---------------------------------------------------------------------------
+// listFolderMeasured (spec 005, #178) — the listing plus its request count
+// ---------------------------------------------------------------------------
+
+describe('DropboxClient.listFolderMeasured — request count', () => {
+  function page(from: number, count: number, cursor: string, has_more: boolean) {
+    return {
+      status: 200,
+      result: { entries: Array.from({ length: count }, (_, i) => makeFakeEntry(from + i)), cursor, has_more },
+    };
+  }
+
+  it('returns all entries over three pages and counts three requests', async () => {
+    const { sdk, filesListFolderContinue } = makeFakeSdk({
+      listFolderResult: page(0, 4, 'cursor-1', true).result,
+      listFolderContinueResult: page(0, 0, 'unused', false).result,
+    });
+    filesListFolderContinue
+      .mockResolvedValueOnce(page(4, 4, 'cursor-2', true))
+      .mockResolvedValueOnce(page(8, 2, 'cursor-3', false));
+
+    const client = new DropboxClient(sdk, noopTokenStore as never, silentLogger as never, {
+      retry: { maxAttempts: 1 },
+    });
+
+    const { entries, requests } = await client.listFolderMeasured('/vault', { recursive: true });
+
+    expect(requests).toBe(3);
+    expect(entries.map((e) => e.path)).toEqual(
+      Array.from({ length: 10 }, (_, i) => `/vault/file-${i}.md`),
+    );
+    expect(sdk.filesListFolder).toHaveBeenCalledWith({ path: '/vault', recursive: true });
+  });
+
+  it('counts one request for a single page', async () => {
+    const { sdk } = makeFakeSdk({
+      listFolderResult: page(0, 3, 'cursor-only', false).result,
+      listFolderContinueResult: page(0, 0, 'unused', false).result,
+    });
+    const client = new DropboxClient(sdk, noopTokenStore as never, silentLogger as never, {
+      retry: { maxAttempts: 1 },
+    });
+
+    const measured = await client.listFolderMeasured('/vault');
+
+    expect(measured.requests).toBe(1);
+    expect(measured.entries).toHaveLength(3);
+  });
+
+  it('counts only the pages of the successful attempt after a retried first attempt', async () => {
+    const { sdk, filesListFolderContinue } = makeFakeSdk({
+      listFolderResult: page(0, 5, 'cursor-1', true).result,
+      listFolderContinueResult: page(5, 5, 'cursor-2', false).result,
+    });
+    // First attempt: page 1 succeeds, page 2 fails with a retryable 503.
+    filesListFolderContinue.mockRejectedValueOnce({ status: 503, error: {} });
+
+    const client = new DropboxClient(sdk, noopTokenStore as never, silentLogger as never, {
+      retry: { maxAttempts: 2, sleep: async () => {} },
+    });
+
+    const { entries, requests } = await client.listFolderMeasured('/vault');
+
+    expect(sdk.filesListFolder).toHaveBeenCalledTimes(2);
+    expect(filesListFolderContinue).toHaveBeenCalledTimes(2);
+    expect(requests).toBe(2);
+    expect(entries).toHaveLength(10);
+  });
+
+  it('listFolder returns the same entries as listFolderMeasured', async () => {
+    const make = () => {
+      const { sdk } = makeFakeSdk({
+        listFolderResult: page(0, 10, 'cursor-1', true).result,
+        listFolderContinueResult: page(10, 10, 'cursor-2', false).result,
+      });
+      return new DropboxClient(sdk, noopTokenStore as never, silentLogger as never, {
+        retry: { maxAttempts: 1 },
+      });
+    };
+
+    const plain = await make().listFolder('/vault');
+    const measured = await make().listFolderMeasured('/vault');
+
+    expect(plain).toEqual(measured.entries);
+  });
+});

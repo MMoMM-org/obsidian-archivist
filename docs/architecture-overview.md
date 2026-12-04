@@ -60,7 +60,10 @@ Two kinds of snapshots:
 - **Full** — every file in the vault is recorded in the manifest.
   These are the anchors. Created on first backup, on schedule (default
   weekly), when the chain reaches its length limit, or any time the
-  chain breaks.
+  chain breaks. A full backup records every file but uploads only
+  content that is not on Dropbox yet: a blob that a kept snapshot
+  refers to and that is still in `content/` is reused, so a full
+  backup of an already backed-up vault uploads little or nothing.
 - **Incremental (inc)** — only the files that changed since the last
   snapshot are recorded; the rest are inherited from the parent. Forms
   a chain back to the most recent full.
@@ -72,7 +75,7 @@ what `materializeVaultStateAt(snapshot_id)` does.
 
 A chain is one full backup plus the incremental backups after it. Its
 length is capped by **Full backup after incremental backups** (default
-200): once the chain holds that many incremental backups, the next
+150): once the chain holds that many incremental backups, the next
 backup that would have been incremental runs as a full backup and
 starts a new chain. A restore therefore reads at most limit + 1
 manifests. A long chain on its own is never treated as damage.
@@ -117,6 +120,14 @@ so orphaned blobs are reclaimed in the same cycle. The same GC also runs
 after every successful backup, throttled to once per 24 hours. See
 `docs/operations/retention-guide.md` for the preview/run commands and
 real-world tuning notes.
+
+On one device, backups, retention, the GC sweep and the index repair
+run one at a time through a job queue, so a clean-up never deletes
+content while a backup on the same device is being committed. The queue
+is local to the device; right before a commit a backup therefore also
+checks that every blob it refers to is still in `content/`, uploads
+what is missing, and waits for a later attempt while another device's
+GC sweep is running.
 
 ## Multi-device coordination
 

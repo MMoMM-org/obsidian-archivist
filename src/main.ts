@@ -15,6 +15,9 @@ import { RetentionService } from './services/RetentionService';
 import { classifyTiers, type TierLookup } from './services/retention/evaluator';
 import { GCService } from './services/GCService';
 import { RepairService } from './services/RepairService';
+import { JobQueue, JobQueueClosedError, type JobKind } from './services/JobQueue';
+import { BlobInventory } from './services/BlobInventory';
+import { errCode } from './util/errCode';
 import { VaultIdentity } from './services/VaultIdentity';
 import { AdoptVaultModal } from './ui/AdoptVaultModal';
 import { openConfirm } from './ui/ConfirmModal';
@@ -119,6 +122,12 @@ export class LazyDropboxProxy {
     return this.client.listFolder(...args);
   }
 
+  listFolderMeasured(
+    ...args: Parameters<DropboxClient['listFolderMeasured']>
+  ): ReturnType<DropboxClient['listFolderMeasured']> {
+    return this.client.listFolderMeasured(...args);
+  }
+
   deleteV2(...args: Parameters<DropboxClient['deleteV2']>): ReturnType<DropboxClient['deleteV2']> {
     return this.client.deleteV2(...args);
   }
@@ -183,6 +192,7 @@ export default class ArchivistPlugin extends Plugin {
   private fsm: SchedulerFSM | null = null;
   private ribbon: RibbonIcon | null = null;
   private maintenanceScheduler: MaintenanceScheduler | null = null;
+  private jobQueue: JobQueue | null = null;
   private settingsTab: ArchivistSettingTab | null = null;
   // Exposed for integration tests via type assertion on the plugin instance.
   _backupService: BackupService | null = null;
@@ -380,6 +390,47 @@ export default class ArchivistPlugin extends Plugin {
       vaultPrefix,
     });
 
+    // Job queue (spec 005, ADR-3): a backup reuses content already stored on
+    // Dropbox, so it must never overlap with retention or GC deleting it, nor
+    // with the manual clean-up and repair commands. Every such entry point
+    // goes through `runQueued`; the services themselves know nothing of it.
+    // Rule: code running inside a job never awaits `runQueued` (deadlock).
+    // Enqueueing fire-and-forget from inside a job is fine.
+    const jobQueue = new JobQueue({ logger: this.logger });
+    this.jobQueue = jobQueue;
+
+    // Which stored blobs a backup may reuse (ADR-2). Scoped to the vault
+    // prefix like every other service here; a changed vault folder takes
+    // effect on the next load, which builds a new, empty inventory.
+    const blobInventory = new BlobInventory({
+      dropbox: dropboxProxy as unknown as DropboxClient,
+      snapshotIndexStore,
+      vaultPrefix,
+      logger: this.logger,
+    });
+
+    // Retention and GC delete blobs, so whatever the inventory cached is
+    // stale once such a job ends, whether it succeeded or not.
+    const DELETES_BLOBS: ReadonlySet<JobKind> = new Set([
+      'retention', 'retention_manual', 'gc', 'gc_manual',
+    ]);
+    const runQueued = <T>(kind: JobKind, job: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+      if (!DELETES_BLOBS.has(kind)) return jobQueue.run(kind, job);
+      return jobQueue.run(kind, async (signal) => {
+        try {
+          return await job(signal);
+        } finally {
+          blobInventory.invalidate();
+        }
+      });
+    };
+    /** Unload dropped the job before it started: not a failure, debug only. */
+    const droppedByClosedQueue = (event: string, err: unknown): boolean => {
+      if (!(err instanceof JobQueueClosedError)) return false;
+      this.logger.debug(event, { code: err.code });
+      return true;
+    };
+
     // Late-bound ManifestCache invalidator. ManifestCache is built below
     // (Step 9), but VaultIdentity, RetentionService and RepairService — all
     // built before it — must drop the cached index after they change the
@@ -475,6 +526,7 @@ export default class ArchivistPlugin extends Plugin {
         manifestCacheRef.current?.listSnapshotsNewestFirst() ??
         Promise.reject(new Error('manifest cache not wired')),
       onRunKindResolved: (kind, reason) => runKind.resolve(kind, reason),
+      blobInventory,
       vaultIdentity,
       vaultPrefix,
       vaultName,
@@ -484,6 +536,8 @@ export default class ArchivistPlugin extends Plugin {
     // ---------------------------------------------------------------------------
     // Step 8: Retention + GC + Maintenance
     // ---------------------------------------------------------------------------
+    // No `maxClockSkewMinutes` here: BackupService's pre-commit re-check
+    // relies on GC's default age gate (GC_AGE_GATE_MS).
     const gcService = new GCService({
       dropbox: dropboxProxy as unknown as DropboxClient,
       snapshotIndexStore,
@@ -501,8 +555,11 @@ export default class ArchivistPlugin extends Plugin {
       snapshotIndexStore,
       logger: this.logger,
       vaultPrefix,
+      // Called from inside the retention job, so the GC job is only
+      // enqueued, never awaited: it starts once retention has settled.
       triggerGcSweep: () => {
-        gcService.sweep().catch((err) => {
+        runQueued('gc', (signal) => gcService.sweep(signal)).catch((err) => {
+          if (droppedByClosedQueue('gc_sweep_dropped_queue_closed', err)) return;
           this.logger.warn('gc_sweep_failed', {
             error: err,
           });
@@ -530,9 +587,11 @@ export default class ArchivistPlugin extends Plugin {
     indexRebuilder.rebuild = () => repairService.rebuildSnapshotIndex().then(() => undefined);
 
     const maintenanceScheduler = new MaintenanceScheduler({
-      runRetention: async () => {
-        await retentionService.runIfDue();
+      runRetention: async (signal) => {
+        await retentionService.runIfDue(undefined, signal);
       },
+      // Retention and its last_retention_at save are one queued job.
+      runExclusive: (job) => runQueued('retention', job),
       loadIndex: async () => {
         const idx = await pluginStore.loadIndex();
         return idx ?? emptyLocalIndexFallback();
@@ -739,19 +798,25 @@ export default class ArchivistPlugin extends Plugin {
       const pending = fsm.getPendingBackup();
       if (!pending) return;
 
-      const runStartedAt = Date.now();
       // Reset per run so a kind resolved by the previous run never leaks in.
       runKind.begin(pending);
-      this.logger.debug('backup_run_started', { ...runKind.current() });
+      // Set again when the job starts, so the duration excludes the wait.
+      let runStartedAt = Date.now();
       void (async () => {
         try {
-          // Appends a committed snapshot to the cached index (no ~3 MB index
-          // download, ADR-4); a failed run invalidates it before rethrowing.
-          const result = await runBackupWithCache(
-            manifestCache,
-            () => startBackupRun(backupService, pending),
-            this.logger,
-          );
+          // The backup waits here while retention, GC or a manual clean-up
+          // command is running (the FSM shows "backing up" meanwhile).
+          const result = await runQueued('backup', () => {
+            runStartedAt = Date.now();
+            this.logger.debug('backup_run_started', { ...runKind.current() });
+            // Appends a committed snapshot to the cached index (no ~3 MB index
+            // download, ADR-4); a failed run invalidates it before rethrowing.
+            return runBackupWithCache(
+              manifestCache,
+              () => startBackupRun(backupService, pending),
+              this.logger,
+            );
+          });
           // Booked from the effective kind: a chain_limit / chain_repair /
           // catchup FULL that ran in place of a pending INC counts as a FULL.
           const success = bookRunSuccess({
@@ -774,13 +839,40 @@ export default class ArchivistPlugin extends Plugin {
           noticeCenter.clearPersistent('BACKUP_ERROR');
           lastErrorRef.current = null;
           noticeCenter.showSuccess(success.toast);
+          // After the backup job settled, never inside it: retention is its
+          // own job and starts behind this backup (FIFO).
           await maintenanceScheduler.scheduleRetentionIfDue();
           fsm.onBackupSuccess();
         } catch (err) {
+          // First of all: unload dropped the backup before it started. Not a
+          // failure — nothing is booked and the FSM is left alone.
+          if (droppedByClosedQueue('backup_dropped_queue_closed', err)) return;
+
           // Attributed to the effective kind: the resolved one, or the FSM's
           // pending kind when the run failed before BackupService decided
           // (e.g. a chain-check listing error).
           const run = runKind.current();
+
+          // Another device is cleaning up stored content; nothing was
+          // committed. Expected, not a failure: no banner, no toast, code only
+          // in the log. onBackupFailure() is what makes the FSM retry on its
+          // next due tick; the record explains the status-bar warning icon
+          // that state shows until then.
+          if (errCode(err) === 'GC_IN_PROGRESS') {
+            this.logger.info('backup_deferred', { code: 'GC_IN_PROGRESS', ...run });
+            lastErrorRef.current = bookRunFailure({
+              err,
+              code: 'GC_IN_PROGRESS',
+              permanent: false,
+              run,
+              startedAt: runStartedAt,
+              now: Date.now(),
+            }).record;
+            noticeCenter.clearPersistent('CHAIN_RECOVERY');
+            fsm.onBackupFailure();
+            return;
+          }
+
           const msg = err instanceof Error ? err.message : String(err);
           const isConflict = msg.includes('DEVICE_CONFLICT');
           const isQuota = msg.includes('QUOTA_EXCEEDED');
@@ -1236,14 +1328,19 @@ export default class ArchivistPlugin extends Plugin {
       },
       onOpen: (path: string) => { void openFileHistory(path); },
     });
+    // Both command groups enqueue through runQueued, which also invalidates
+    // the blob inventory after the manual retention and GC jobs.
+    const queuedJobs = { run: runQueued };
     registerRepairCommands({
       plugin: this,
+      jobQueue: queuedJobs,
       repair: repairService,
       notify,
       logger: this.logger,
     });
     registerRetentionCommands({
       plugin: this,
+      jobQueue: queuedJobs,
       retention: retentionService,
       notify,
       logger: this.logger,
@@ -1597,6 +1694,10 @@ export default class ArchivistPlugin extends Plugin {
     this.fsm = null;
     this.maintenanceScheduler?.onunload();
     this.maintenanceScheduler = null;
+    // Aborts the running retention or GC before its next delete and drops
+    // every job still waiting (ADR-10). A running backup is not aborted.
+    this.jobQueue?.close();
+    this.jobQueue = null;
     super.onunload();
   }
 
