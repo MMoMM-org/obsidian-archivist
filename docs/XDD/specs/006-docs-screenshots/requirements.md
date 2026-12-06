@@ -77,7 +77,7 @@ API, so layout, settings rendering and view wiring in the real app are only chec
 - For readers of the README and docs: images that match the installed version.
 - For the maintainer: one command retakes all images in minutes instead of an hour by hand; images are reproducible,
   contain only demo data, and a failed shot never destroys a good image.
-- The same launcher gives a small set of checks in real Obsidian and a way to open the demo setup by hand, so UI
+- The same launcher gives the checks of DS-6.1 plus a quiet-start check in real Obsidian and a way to open the demo setup by hand, so UI
   regressions show up before a release instead of after it.
 
 ## User Personas
@@ -188,19 +188,22 @@ API, so layout, settings rendering and view wiring in the real app are only chec
 - **User Story:** As the maintainer, I want the images to show a connected Dropbox and a backup history spread over
   months, built from a committed demo vault, so that they look like real use without any real account or private data.
 - **Acceptance Criteria:**
-  - [ ] DS-3.1 Given a run, When the Backup Browser is shown, Then its snapshot list has entries in each of the groups
-    Today, Yesterday, This week, This month and Older, including full and incremental backups.
+  - [ ] DS-3.1 Given a run, When the Backup Browser is shown, Then each of the groups Today, Yesterday, This week,
+    This month and Older holds at least one snapshot, the list holds at least 8 snapshots with the oldest at least 60
+    days before the run, and it contains at least one full and one incremental backup.
   - [ ] DS-3.2 Given a run, When the file history of the demo note with several versions is shown, Then it lists at
     least four versions, including one before a rename.
   - [ ] DS-3.3 Given a run, When a version is previewed, Then the preview shows that version's content.
-  - [ ] DS-3.4 Given a run, When the Dropbox settings are shown, Then they show a connected account with a placeholder
-    address (not a real address).
+  - [ ] DS-3.4 Given a run, When the Dropbox settings are shown, Then they show a connected account with the address
+    `demo@example.com`.
   - [ ] DS-3.5 Given a run, When it uses Dropbox, Then no request leaves the machine and no real Dropbox credentials
     are read or required.
-  - [ ] DS-3.6 Given a run, When it starts, Then no backup, catch-up full backup, retention run, adopt dialog, ownership
-    warning, pre-flight notice or advisory banner appears during the shots.
-  - [ ] DS-3.7 Given any image, When it is inspected, Then it shows no user name, home path, temporary folder name or
-    real account data; the vault name shown is the demo vault's name.
+  - [ ] DS-3.6 Given a run, When it starts and before each shot's scene, Then no backup, catch-up full backup, retention
+    run, adopt dialog, ownership warning, pre-flight notice, other notice or advisory banner is present; one that is
+    fails the run.
+  - [ ] DS-3.7 Given any image, When it is inspected, Then it shows no host user name, no `/Users/` path, no
+    `archivist-app-` temporary folder name and no address other than `demo@example.com`; the vault name shown is
+    "Archivist demo".
   - [ ] DS-3.8 Given a run, When it ends, Then the committed demo vault is unchanged.
   - [ ] DS-3.9 Given the plugin as shipped to users, When it runs, Then it contains no code or setting added for the
     screenshots or the live tests.
@@ -214,22 +217,24 @@ API, so layout, settings rendering and view wiring in the real app are only chec
     Given any other image, Then it shows only the screen region it documents (for settings: one section).
   - [ ] DS-4.3 Given any image, When it is taken, Then it shows no text cursor, tooltip, hover popover, notice or
     leftover dialog from an earlier shot.
-  - [ ] DS-4.4 Given two runs on the same machine, When their images are compared, Then they differ at most in time and
-    date labels.
-  - [ ] DS-4.5 Given a shot whose image comes out in the wrong theme, When it is retaken up to the attempt limit and
-    still wrong, Then the shot fails instead of writing a wrong image.
+  - [ ] DS-4.4 Given two runs on the same machine, When the maintainer or the AI assistant compares their images
+    visually, Then they differ at most in snapshot times and dates, relative "last backup" labels and the order of
+    recently changed items.
+  - [ ] DS-4.5 Given a shot whose image comes out in the wrong theme, When it is still wrong after 3 attempts, Then the
+    shot fails instead of writing a wrong image.
 
 #### Feature 5: Docs checks in the unit test run (DS-5)
 
 - **User Story:** As the maintainer, I want `npm test` to check the docs images and links, so that a broken reference
   fails before it is merged.
 - **Acceptance Criteria:**
-  - [ ] DS-5.1 Given the README and docs pages, When `npm test` runs, Then every relative link and anchor resolves.
+  - [ ] DS-5.1 Given `README.md`, `PRIVACY.md`, `SECURITY.md` and the pages under `docs/` (without `docs/XDD/` and
+    `docs/ai/`), When `npm test` runs, Then every relative link and anchor resolves.
   - [ ] DS-5.2 Given the shot list and the docs image folder, When `npm test` runs, Then every image referenced by the
     docs exists, every image in the folder is referenced, and every shot in the list has an image.
   - [ ] DS-5.3 Given any image reference, When `npm test` runs, Then it has alt text.
   - [ ] DS-5.4 Given any docs image, When `npm test` runs, Then it is a PNG of at most 500 KB, And README images are
-    1200 × 800 and use absolute addresses on the default branch.
+    1200 × 800 and use absolute addresses on the default branch (the README logo is exempt from the size rule).
 
 #### Feature 6: Live tests in real Obsidian (DS-6)
 
@@ -238,8 +243,8 @@ API, so layout, settings rendering and view wiring in the real app are only chec
 - **Acceptance Criteria:**
   - [ ] DS-6.1 Given a build and Obsidian on the Mac, When the live test command runs, Then it checks that the plugin
     loads, the settings tab shows its five sections, the Backup Browser lists the fake snapshots and previews a file,
-    the file history lists a note's versions, and a restore to a new location writes the expected content into the
-    vault.
+    the file history lists a note's versions, and a restore to a new location writes the version's bytes into a
+    timestamped copy while the live note stays unchanged.
   - [ ] DS-6.2 Given a machine without Obsidian (such as the container or CI), When the live test command or `npm test`
     runs, Then the live checks are skipped, not failed.
   - [ ] DS-6.3 Given a live run, When it ends, Then a log file holds every result, error and console line of the run.
@@ -255,8 +260,9 @@ API, so layout, settings rendering and view wiring in the real app are only chec
     Then every plugin screenshot they show is a generated image, And the hand-made plugin screenshots are removed.
   - [ ] DS-7.2 Given the Dropbox "app not verified" image, When the docs are checked, Then it stays a hand-made image of
     the Dropbox website, outside the shot list and allowed by the docs check.
-  - [ ] DS-7.3 Given the command, When a developer reads `docs/development.md`, Then it describes how to run the
-    screenshot command, the live tests and the open command, what they need and what they write.
+  - [ ] DS-7.3 Given the commands, When a developer reads `docs/development.md`, Then it names the screenshot command,
+    the live tests and the open command and links a page that describes how to run them, what they need and what they
+    write.
 
 ### Should Have Features
 
@@ -297,7 +303,7 @@ API, so layout, settings rendering and view wiring in the real app are only chec
 ### Feature: Images show a believable backup history from demo data only (DS-3)
 
 **Description:** The run gives the plugin, inside a temporary copy of a committed demo vault, a stand-in for Dropbox
-that already holds a backup history of that vault: a sequence of full and incremental snapshots over several months,
+that already holds a backup history of that vault: at least 8 full and incremental snapshots over at least 60 days,
 with earlier versions of some notes, a rename and a deleted file. The history is generated at the start of each run
 relative to the current time, so the Backup Browser's day groups are always filled. The settings show a connected
 account with a placeholder address. Nothing reaches the network, and nothing in the shipped plugin exists for this.

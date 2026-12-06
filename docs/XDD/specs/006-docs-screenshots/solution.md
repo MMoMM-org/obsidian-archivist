@@ -250,7 +250,10 @@ data:
   (`tests/app/archivistProbe.ts`) so a refactor breaks one place: plugin id `archivist`, command ids
   `archivist:archivist-*`, view types of the Backup Browser and File Versions, the secret id
   `archivist-dropbox-tokens`, the plugin data files `data.json` / `index.json` / `device.json`, and the Dropbox
-  storage layout. No dependency on TS-private fields.
+  storage layout. No dependency on TS-private fields. The ids, view types, secret id and file names are module-private
+  in `src/` or live in modules that load the `obsidian` runtime, so `archivistProbe.ts` hard-codes them and a unit
+  test pins each value against the source text of `src/ui/Commands.ts`, `src/ui/BackupBrowserView.ts`,
+  `src/ui/FileVersionsView.ts`, `src/infra/TokenStore.ts` and `src/infra/PluginStore.ts`.
 - **Team Ownership:** Single maintainer.
 - **Shared Resources:** None at runtime; the harness never touches the maintainer's Obsidian profile.
 - **Breaking Change Policy:** A plugin change that breaks a contract above shows as a failing `npm run test:app` check
@@ -317,8 +320,8 @@ graph LR
 | **Fake history generator** (`fake/history.ts`) | Builds the Dropbox store (index, manifests, blobs, vault_meta, HEAD) from the demo vault and the history script, relative to a given `now` | DS-3.1, DS-3.2, DS-3.3 |
 | **Fake Dropbox API** (`fake/api.ts`) | Answers Dropbox HTTP requests from the store in the wire format the SDK parses; refuses writes; journals every request; rejects unknown hosts | DS-3.4, DS-3.5 |
 | **Helper plugin** (`fake/plugin.ts`, bundled at run time) | Loads `store.json`, installs the Fake Dropbox API as `requestUrl` on the shared `obsidian` module, exposes the journal | DS-3.5 |
-| **Plugin state seeder** (`seed.ts`) | Writes `data.json` (defaults + prefix, vault id), `index.json`, `device.json`, `community-plugins.json` into the copy and the fake tokens into the secret store, so nothing is due or blocked | DS-3.6, DS-3.8 |
-| **Session builder** (`session.ts`) | One call that composes copy + history + seed + helper bundle + launch + wait-ready; used by docs run, app tests and app:open | DS-1.1, DS-8 |
+| **Plugin state seeder** (`seed.ts`) | Single owner of the seeded files: `data.json` (defaults + prefix, vault id), `index.json`, `device.json`, `community-plugins.json`, and the fake token secret, so nothing is due or blocked | DS-3.6 |
+| **Session builder** (`session.ts`) | One call that composes copy (demo vault untouched) + history + seed + helper bundle + launch + wait-ready, and checks for unwanted notices, modals and banners on request; used by docs run, app tests and app:open | DS-3.8, DS-8 |
 | **Driver** (`driver.ts`, `page.ts` snippets) | UI actions and waits: commands, settings tab/section, views, close-all, mouse away, cleanups, diagnosis of window state | DS-2.3, DS-6.4 |
 | **Capture** (`capture.ts`, `theme.ts`, `png.ts`) | Find the window that shows the state, light theme, clean state, region rect, screenshot, brightness check with retries | DS-4.1..DS-4.5 |
 | **DocShots runner** (`docShots.ts`) | Arg parsing (`--only`), per-shot reset/scene/capture/cleanup, atomic write, failed/ diagnosis, report.json, progress and summary, exit code | DS-1.2..DS-1.4, DS-2.1..DS-2.5 |
@@ -397,13 +400,22 @@ store.json (NEW, in the temp copy only):
   version: 1
   account_email: "demo@example.com"
   vault_prefix: "archivist-demo"
-  files: Record<dropboxPath, { base64: string; server_modified: ISO }>   # app-folder-relative, lower-cased lookup
+  files: Record<dropboxPath, { base64: string; server_modified: ISO }>
+    # dropboxPath as the src/util/paths.ts helpers return it: no leading slash (archivist-demo/snapshot_index.json).
+    # The fake strips the wire form's leading slash and looks paths up case-insensitively; the journal records the
+    # wire form (/archivist-demo/snapshot_index.json).
 seeded in the temp copy (shapes from src/model, values below):
-  .obsidian/plugins/archivist/data.json     # PluginSettings + vault_id
+  .obsidian/plugins/archivist/data.json     # { schema_version: "1.3", settings: { retention, schedule,
+                                            #   notifications, advanced: { ..., vault_prefix: "archivist-demo" },
+                                            #   ui: { preview_plugin_advisory_dismissed: true } }, vault_id }
+                                            # (PluginStore.loadSettings reads blob.settings + top-level
+                                            #  schema_version; vault_id is top-level)
   .obsidian/plugins/archivist/index.json    # LocalIndex
-  .obsidian/plugins/archivist/device.json   # DeviceBlock
+  .obsidian/plugins/archivist/device.json   # DeviceBlock { device_id, designated: true, device_label: "Demo Mac" }
   .obsidian/community-plugins.json          # ["archivist-app-fake", "archivist"]
-  secret "archivist-dropbox-tokens"         # TokenStore JSON, set over CDP before plugins enable
+  secret "archivist-dropbox-tokens"         # { schema_version: "1.0", access_token, refresh_token,
+                                            #   access_token_expires_at (ISO, far future), dropbox_account_email },
+                                            # set over CDP before plugins enable
 ```
 
 #### Internal API Changes
@@ -425,7 +437,8 @@ Endpoint: 2/files/download (content.dropboxapi.com)  Arg header Dropbox-API-Arg:
   Response 200: body = bytes; header dropbox-api-result = { name, path_lower, path_display, size, server_modified, rev }
   Missing path → 409 { error_summary: "path/not_found/..", error: { ".tag": "path", path: { ".tag": "not_found" } } }
 Endpoint: 2/files/upload, 2/files/upload_session/*, 2/files/delete_v2
-  Response: 403 { error_summary: "archivist_app_fake/write_refused" }; journaled as write
+  Response: 400 "archivist-app-fake: write refused"; journaled as write. DropboxClient maps 400 to
+  PathError('BAD_REQUEST', retryable false), so a refused write is not retried (403 would be retried up to 5 times).
 Any other host or path:
   requestUrl rejects with Error("archivist-app-fake: unexpected request <METHOD> <host><path>"); journaled; never
   forwarded to the original requestUrl
@@ -433,7 +446,8 @@ Any other host or path:
 
 The exact field set the SDK requires (e.g. `dropbox-api-result` header casing, error body shape mapped by
 `is404PathNotFound`) is pinned by unit tests in `tests/app-unit/api.test.ts` that run the real `dropbox` SDK with
-`requestUrlFetch`-equivalent glue against the Fake Dropbox API in Node.
+`requestUrlFetch`-equivalent glue against the Fake Dropbox API in Node (`rateLimit: { enabled: false }`,
+`retry: { maxAttempts: 1 }`).
 
 #### Application Data Models
 
@@ -689,10 +703,12 @@ No plugin UI change. Shot list (ADR-7):
   - User confirmed: 2026-12-06
 
 - [x] **ADR-6 Quiet start by seeded state with default settings.** The history's newest FULL is today (95 minutes
-  before the run) and an INC follows 20 minutes before the run; `index.json` points at both (`last_full_*`,
+  before the run, clamped to today as in the traced example) and an INC follows 20 minutes before the run;
+  `index.json` points at both (`last_full_*`,
   `last_inc_*`), so no catch-up or scheduled full is due. `data.json` keeps every setting at its default except
   `advanced.vault_prefix` `archivist-demo`, the `vault_id` of the fake `vault_meta.json`, and
-  `ui.preview_plugin_advisory_dismissed`; `device.json` is designated with label "Demo Mac"; the token secret has a
+  `ui.preview_plugin_advisory_dismissed`, in the nested layout `{ schema_version, settings, vault_id }`;
+  `device.json` is designated with `device_label` "Demo Mac"; the token secret has a
   far-future expiry and the demo email, so `onload` makes no request.
   - Rationale: The settings shots must show defaults; the plugin has no "scheduler off" setting and `dry_run_mode` is
     a no-op. A docs run (< 5 min) ends inside the default 10-minute startup grace. Writes refused by the fake make any
@@ -711,6 +727,9 @@ No plugin UI change. Shot list (ADR-7):
 - [x] **ADR-8 Adopt Manabi's capture rules unchanged:** 1200×800 at scale 1; README shots full window, others clipped
   regions measured after the clean step; light theme with PNG brightness check (> 140, 3 attempts); clean-state style;
   mouse away before each attempt; atomic temp-file write; failed shot never overwrites (Manabi ADR-2, 5, 7, 9).
+  Addition: the separate settings window gets the same 1200×800 device-metrics override as the main window, so the
+  `readme-settings` window shot is 1200×800; before each scene (and before the clean step hides notices) the runner
+  checks for notices, modals and advisory banners and fails the shot if one is present (DS-3.6).
   - Rationale: Each rule exists because of a recorded failure in Manabi.
   - Trade-offs: None new.
   - User confirmed: 2026-12-06
@@ -723,7 +742,10 @@ No plugin UI change. Shot list (ADR-7):
 
 - [x] **ADR-10 Docs check as a unit test in `npm test`** (`tests/docs/docs-check.test.ts`): relative links and
   anchors resolve; every referenced `docs/images` file exists, every file there is referenced, every registry shot has
-  a file; alt text on every image; PNG ≤ 500 KB; README images 1200×800 with absolute default-branch URLs.
+  a file; alt text on every image; PNG ≤ 500 KB; README images 1200×800 with absolute default-branch URLs. Exempt:
+  the README logo (`assets/Obsidian-Archivist-Logo.png`, size rule only) and the hand-made
+  `assets/setup/dropbox-unverified-app-warning.png`. Scope: `README.md`, `PRIVACY.md`, `SECURITY.md`, `docs/**`
+  without `docs/XDD/**` and `docs/ai/**`.
   - Rationale: DS-5; catches broken references before merge; runs in CI via the existing `npm test` job.
   - Trade-offs: A new shot needs its image committed in the same PR, or `npm test` fails.
   - User confirmed: 2026-12-06
@@ -759,21 +781,23 @@ No plugin UI change. Shot list (ADR-7):
 - [ ] THE SYSTEM SHALL keep `report.json` with every shot's status, reason, width, height, bytes, brightness (DS-2.5).
 
 **DS-3 Demo history**
-- [ ] WHEN the Backup Browser opens, THE SYSTEM SHALL list snapshots in Today, Yesterday, This week, This month and
-  Older, FULL and INC (DS-3.1).
+- [ ] WHEN the Backup Browser opens, THE SYSTEM SHALL show ≥ 1 snapshot in each of Today, Yesterday, This week, This
+  month and Older, ≥ 8 snapshots in total, the oldest ≥ 60 days back, and ≥ 1 FULL and ≥ 1 INC (DS-3.1).
 - [ ] WHEN File Versions opens for `Projects/Garden plan.md`, THE SYSTEM SHALL list ≥ 4 versions including one under
   its pre-rename path (DS-3.2), and previews SHALL show that version's bytes (DS-3.3).
 - [ ] WHEN the Dropbox settings render, THE SYSTEM SHALL show `demo@example.com` as connected (DS-3.4).
 - [ ] THE SYSTEM SHALL answer every Archivist request from the store or reject it, never forwarding (DS-3.5).
-- [ ] IF the journal holds a `write` or `unexpected` entry, or a modal/notice appears outside a scene, THEN THE SYSTEM
-  SHALL fail the run or the quiet-start check (DS-3.6).
-- [ ] THE SYSTEM SHALL show the vault name "Archivist demo" and no host user name or temp path (DS-3.7).
+- [ ] IF the journal holds a `write` or `unexpected` entry, or a notice, modal or advisory banner is present at start
+  or before a scene (checked before the clean step), THEN THE SYSTEM SHALL fail the shot or the quiet-start check
+  (DS-3.6).
+- [ ] THE SYSTEM SHALL show the vault name "Archivist demo" and no host user name, `/Users/` path, `archivist-app-`
+  folder name or address other than `demo@example.com` (DS-3.7; checked by review of the images in T4.1).
 - [ ] WHEN a run ends, THE SYSTEM SHALL leave `archivist-demo/` byte-identical (DS-3.8).
 - [ ] THE SYSTEM SHALL not change `src/`, `manifest.json`, `styles.css` or the build (DS-3.9).
 
 **DS-4 Image rules**
 - [ ] THE SYSTEM SHALL capture in the light theme, desktop, README shots 1200×800 full window, other shots clipped to
-  their region (DS-4.1, DS-4.2).
+  their region; the settings window gets the 1200×800 override for `readme-settings` (DS-4.1, DS-4.2).
 - [ ] WHILE capturing, THE SYSTEM SHALL hide caret, tooltips, popovers and notices and close leftovers (DS-4.3).
 - [ ] IF brightness stays ≤ 140 after 3 attempts, THEN THE SYSTEM SHALL fail the shot (DS-4.5). Two runs SHALL differ
   only in time labels (DS-4.4, verified by the maintainer's second run).
@@ -781,7 +805,7 @@ No plugin UI change. Shot list (ADR-7):
 **DS-5 Docs check**
 - [ ] WHEN `npm test` runs, THE SYSTEM SHALL fail on a broken relative link or anchor, a missing or unreferenced
   `docs/images` file, a registry shot without file, a missing alt text, a PNG > 500 KB, or a README image that is not
-  1200×800 or not absolute (DS-5.1..DS-5.4).
+  1200×800 or not absolute, with the exemptions of ADR-10 (DS-5.1..DS-5.4).
 
 **DS-6 App tests**
 - [ ] WHEN `npm run test:app` runs with Obsidian, THE SYSTEM SHALL check plugin load, 5 settings sections, Browser
@@ -793,7 +817,8 @@ No plugin UI change. Shot list (ADR-7):
 **DS-7 Docs use generated images**
 - [ ] THE SYSTEM SHALL reference only `docs/images/*` for plugin screenshots in README, getting-started and
   configuration; the 7 old assets SHALL be gone (DS-7.1); the Dropbox warning image SHALL stay allow-listed (DS-7.2);
-  `docs/app-testing.md` SHALL document the three commands (DS-7.3).
+  `docs/development.md` SHALL name the three commands and link `docs/app-testing.md`, which documents how to run
+  them, what they need and what they write (DS-7.3).
 
 **DS-8 / DS-9**
 - [ ] WHEN `npm run app:open` runs, THE SYSTEM SHALL open the demo copy with the fake history until Obsidian quits,
