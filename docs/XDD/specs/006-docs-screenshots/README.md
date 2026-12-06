@@ -5,17 +5,17 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-04 |
-| **Current Phase** | SDD |
+| **Current Phase** | PLAN |
 | **Decomposition tier** | {{DECOMPOSITION_TIER}} |
 | **Model tier** | {{MODEL_TIER}} |
-| **Last Updated** | 2026-12-04 |
+| **Last Updated** | 2026-12-06 |
 
 ## Documents
 
 | Document | Status | Notes |
 |----------|--------|-------|
 | requirements.md | completed | DS-1..DS-9, 41 criteria; approved 2026-12-04 |
-| solution.md | in_progress | |
+| solution.md | completed | ADR-1..ADR-10 confirmed |
 | plan/ | pending | |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
@@ -29,13 +29,14 @@
 | Date | Decision | Rationale |
 |------|----------|-----------|
 | 2026-12-04 | Port the approach of obsidian-manabi (live harness over CDP + `npm run docs:screenshots`, its spec 004) | User request: README and docs screenshots should be generated automatically the way Manabi does it, instead of by hand (#73). |
-| 2026-12-04 | Backup data for the shots comes from a fake in-memory Dropbox injected through a dev-only seam (option A) | User decision. Deterministic and offline, fixed snapshot dates (Today / This week / Older groups), no real account email in images. Rejected: a real test Dropbox account (snapshots all dated today, not reproducible, account email visible). |
+| 2026-12-04 | Backup data for the shots comes from a fake in-memory Dropbox injected through a dev-only seam (option A) | User decision. Deterministic and offline, fixed snapshot dates (Today / This week / Older groups), no real account email in images. Rejected: a real test Dropbox account (snapshots all dated today, not reproducible, account email visible). *Partly superseded below: snapshot times are relative to the run time, and research shows no production seam is needed (PRD DS-3.9).* |
 | 2026-12-04 | Runs on the macOS host only | Obsidian cannot be launched in the Docker container; the container builds and runs the parts testable without Obsidian. |
 | 2026-12-04 | Research done (`research.md`) | Manabi harness ~half generic; Archivist needs probably no production seam: every service shares one `LazyDropboxProxy`, reachable over CDP as `_backupService.dropbox`, so `proxy.set(fake)` redirects all of them. |
 | 2026-12-04 | Fake snapshot times are relative to the run time | User decision. The Backup Browser groups by the real clock (`deps.now` not wired); relative times keep Today / Yesterday / This week / This month / Older filled without production change. Images that changed only in time labels are not committed (as Manabi ADR-3). Rejected: frozen clock. |
 | 2026-12-04 | Hard-coded zeros in Settings stay as they are in the images; fixed separately in #187 | User decision. Spec 006 does not change production logic; re-run the shots after #187. |
 | 2026-12-04 | New committed demo vault + fake Dropbox; the git-ignored test vault `test/Archivist/` is not used | User decision ("alles neu bzw fake"). The test vault's real Dropbox tokens live in the OS keychain of the user's Obsidian profile and are unreachable from the isolated temp profile; a committed demo vault keeps the run reproducible. |
 | 2026-12-04 | PRD approved, phase → SDD | User approval. Images move to a docs image folder with kebab-case names (path fixed in the SDD). |
+| 2026-12-06 | SDD approved: ADR-1 HTTP-level fake via test-only helper plugin (gate: probe as first task, fallback client-level fake), ADR-2 copy Manabi harness, ADR-3 names tests/app + test:app + app:open, ADR-4 esbuild run-ts wrapper, ADR-5 scripted per-run history, ADR-6 quiet start by seeded state with default settings, ADR-7 docs/images 8 shots, ADR-8 Manabi capture rules, ADR-9 script vs vitest, ADR-10 docs check in npm test | User confirmation (ADR-1 separately 2026-12-04, ADR-3 and ADR-6 individually, rest as a block). |
 | 2026-12-04 | Scope beyond the shots: docs checks in `npm test`, a live test suite (`npm run test:live`), and `live:open` | User decision. |
 
 ## Context
