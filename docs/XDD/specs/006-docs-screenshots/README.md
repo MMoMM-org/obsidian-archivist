@@ -37,7 +37,7 @@
 | 2026-12-04 | New committed demo vault + fake Dropbox; the git-ignored test vault `test/Archivist/` is not used | User decision ("alles neu bzw fake"). The test vault's real Dropbox tokens live in the OS keychain of the user's Obsidian profile and are unreachable from the isolated temp profile; a committed demo vault keeps the run reproducible. |
 | 2026-12-04 | PRD approved, phase → SDD | User approval. Images move to a docs image folder with kebab-case names (path fixed in the SDD). |
 | 2026-12-06 | SDD approved: ADR-1 HTTP-level fake via test-only helper plugin (gate: probe as first task, fallback client-level fake), ADR-2 copy Manabi harness, ADR-3 names tests/app + test:app + app:open, ADR-4 esbuild run-ts wrapper, ADR-5 scripted per-run history, ADR-6 quiet start by seeded state with default settings, ADR-7 docs/images 8 shots, ADR-8 Manabi capture rules, ADR-9 script vs vitest, ADR-10 docs check in npm test | User confirmation (ADR-1 separately 2026-12-04, ADR-3 and ADR-6 individually, rest as a block). |
-| 2026-12-04 | Scope beyond the shots: docs checks in `npm test`, a live test suite (`npm run test:live`), and `live:open` | User decision. |
+| 2026-12-04 | Scope beyond the shots: docs checks in `npm test`, a live test suite (`npm run test:live`), and `live:open` | User decision. *Names superseded by ADR-3: `npm run test:app`, `npm run app:open`.* |
 
 ## Context
 
