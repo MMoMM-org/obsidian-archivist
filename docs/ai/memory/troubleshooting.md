@@ -58,3 +58,6 @@
 
 <!-- 2026-11-21 -->
 - **A `vi.fn()` that returns a rejected promise can't test "no unhandled rejection".** vitest's mock records each result, so it attaches settle handlers to the promise it returns. A mocked rejection is therefore never reported as unhandled, and a test asserting that the code under test handles the rejection passes even when the code drops it (spec 002, T3.1, `tests/ui/settings-tab.test.ts`). **Rule:** for unhandled-rejection tests, build the rejecting promise in a plain function (e.g. `() => Promise.reject(new Error('disk full'))`) and keep spies for call recording only. Then assert with a `process.on('unhandledRejection')` listener after flushing microtasks.
+
+- **`require('obsidian')` in the DevTools console fails** ("Cannot find module 'obsidian'"): the console's `require` is Node's; only plugin code gets Obsidian's module via the plugin loader. To patch or probe the `obsidian` module at runtime, do it from a (test-only) plugin. (2026-12-06, spec 006)
+- **`data.json` is nested**: `{ schema_version, settings: { retention, schedule, notifications, advanced, ui }, vault_id }` — `PluginStore.loadSettings` reads `blob.settings`; a flat settings object is ignored. Relevant when seeding test vaults. (2026-12-06)
