@@ -2,7 +2,7 @@ name: Release
 
 on:
     push:
-        branches: [main]
+        branches: ["main"]
 
 permissions:
     contents: write
@@ -14,15 +14,19 @@ permissions:
 jobs:
     release:
         runs-on: ubuntu-latest
+        # The release App's secrets live in the `release` environment, which
+        # only runs of the default branch may use — a pull request's workflow
+        # run never gets them.
+        environment: release
         steps:
-            - uses: actions/checkout@v7
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   fetch-depth: 0
                   persist-credentials: false
 
-            - uses: actions/setup-node@v7
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
-                  node-version: 22
+                  node-version: 24
                   cache: npm
 
             - run: npm ci
@@ -31,31 +35,33 @@ jobs:
 
             - run: npm test
 
-            # The main-branch ruleset requires CodeQL results for every commit,
-            # which semantic-release's own release commit can never have. The
-            # GitHub Actions app cannot be a ruleset bypass actor, so the push
-            # runs as our own release GitHub App, which is a bypass actor
-            # (#118). Merges via PR stay CodeQL-gated. The `[skip ci]` in the
-            # release commit message keeps the app's push from retriggering
-            # workflows (unlike GITHUB_TOKEN, an app token would).
+            # The default branch's rulesets (pull requests only, code scanning
+            # results for every commit) refuse the release commit that
+            # semantic-release pushes, and the default workflow token cannot be
+            # a ruleset bypass actor. So the push runs as the account's release
+            # GitHub App, which is one. Merges via PR stay gated. The
+            # `[skip ci]` in the release commit message keeps the App's push
+            # from retriggering workflows (unlike the default token, an App
+            # token would).
             - name: Mint release app token
               id: app-token
-              uses: actions/create-github-app-token@v3
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
                   private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
             - name: Release
+              id: release
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
               run: npx semantic-release
 
             # Catch the silent-drop class where a release-worthy feat/fix commit
             # produces no release (e.g. commit-analyzer left on the angular preset,
-            # whose headerPattern has no '!' and drops feat!:/fix!: commits). If a
-            # release was cut, the new tag is the most recent reachable one and the
-            # range below is empty of feat/fix; if not, the dropped commit is still
-            # in range → fail.
+            # which has no `!` in its headerPattern and drops `feat!:`/`fix!:`
+            # commits entirely). If semantic-release cut a release, the new tag is
+            # now the most recent reachable one and the range below is empty of
+            # feat/fix. If it did not, the dropped commit is still in range → fail.
             - name: Guard against silently-dropped releases
               run: |
                   LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
@@ -76,8 +82,11 @@ jobs:
             # --owner MMoMM-org`. If no release is cut (chore/ci commits),
             # this still runs and attests the pre-release build artifacts —
             # harmless, since nothing is published.
+            # Attestations are unavailable for private user-owned repositories;
+            # skip until the repository is public instead of failing the release.
             - name: Attest build provenance
-              uses: actions/attest-build-provenance@v4
+              if: github.event.repository.private == false
+              uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
               with:
                   subject-path: |
                       build/main.js
