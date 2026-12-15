@@ -118,7 +118,7 @@ With Diagnostic logging on, the maintainer opens settings and runs a backup; the
   - [ ] Given a backup finished successfully, When the user next looks at the usage row, Then it reflects a measurement taken after that backup
   - [ ] Given usage was measured less than 15 minutes ago and no backup finished since, When the user reopens settings, Then no new measurement is made and the last value is shown
   - [ ] Given a measurement fails (offline, rate limit, Dropbox error) after an earlier success, When the row is shown, Then the last successful value stays, with its age
-  - [ ] Given the user changes the Dropbox vault folder or disconnects, When the row is shown next, Then it never shows a value measured for the previous folder or account
+  - [ ] Given the user disconnects or connects another account, or changes the Dropbox vault folder and restarts Obsidian (a folder change takes effect only after restart), When the row is shown next, Then it never shows a value measured for the previous folder or account
   - [ ] Given several vaults back up to the same Dropbox account, When usage is measured, Then only this vault's backup folder is counted
 
 #### Feature 2: The storage warning uses the real usage
@@ -126,7 +126,7 @@ With Diagnostic logging on, the maintainer opens settings and runs a backup; the
 - **Acceptance Criteria (Gherkin Format):**
   - [ ] Given measured usage is at or above *Warn at percent of cap* × *Hard storage limit*, When the user opens settings, Then the Retention section shows the storage warning with the current percentage
   - [ ] Given measured usage is below that threshold, When the user opens settings, Then no storage warning is shown
-  - [ ] Given a measured usage, When the user changes the cap or the warn percentage, Then the warning appears or disappears immediately based on the last measured usage, without a new measurement
+  - [ ] Given a measured usage, When the user changes the cap or the warn percentage, Then the warning appears or disappears on the next settings render (within the settings tab's 150 ms update delay) based on the last measured usage, without a new measurement
   - [ ] Given usage is unknown (not connected, not measured yet), When settings are shown, Then no storage warning is shown
   - [ ] Given the cap or the warn percentage is 0, When settings are shown, Then no storage warning is shown
   - [ ] Given usage is over the cap, When a backup is due, Then the backup runs as before (the limits stay informational; see Won't Have)
@@ -134,13 +134,13 @@ With Diagnostic logging on, the maintainer opens settings and runs a backup; the
 #### Feature 3: The retention estimate reflects this vault and the current settings
 - **User Story:** As a vault owner, I want an estimate of how many snapshots and how much storage my retention settings will keep over time, so that I can tune retention without guessing.
 - **Acceptance Criteria (Gherkin Format):**
-  - [ ] Given the vault has backup history from at least the last day, When the user opens the Retention section, Then the estimate shows a snapshot count and a storage size derived from this vault's size and its recent backup rate (up to the last 7 days), not zeros
-  - [ ] Given the estimate is shown, When the user changes any retention setting or the full-backup cadence, Then the estimate updates immediately, without a Dropbox request
+  - [ ] Given at least one day has passed since this vault's first recorded backup, When the user opens the Retention section, Then the estimate shows a snapshot count and a storage size derived from this vault's size and its recent backup rate (up to the last 7 days), not zeros
+  - [ ] Given the estimate is shown, When the user changes any retention setting or the full-backup cadence, Then the estimate updates on the next settings render (within the 150 ms update delay), without a Dropbox request
   - [ ] Given a larger retention window than before, When the estimate updates, Then neither the snapshot count nor the storage size goes down
   - [ ] Given *Always keep the last N* is set, When the estimate is shown, Then the snapshot count is never below N
-  - [ ] Given there is no backup history yet (no snapshot recorded), When the user opens the Retention section, Then the row says there is not enough backup history for an estimate instead of showing zeros
+  - [ ] Given there is not enough backup history yet (no snapshot recorded, or less than one day since the first one), When the user opens the Retention section, Then the row says there is not enough backup history for an estimate instead of showing zeros
   - [ ] Given the estimate is shown, When the user reads it, Then it states it is an estimate and what it is based on (the vault size and the recent backup rate)
-  - [ ] Given the settings tab is open, When the estimate is computed, Then opening and editing settings shows no noticeable delay, also for large vaults
+  - [ ] Given the settings tab is open, When the estimate is computed, Then the settings tab opens and accepts input without waiting for Dropbox or disk, and the estimate is recomputed without a network request in under 5 ms
 
 ### Should Have Features
 
@@ -155,12 +155,12 @@ With Diagnostic logging on, the maintainer opens settings and runs a backup; the
 - **User Story:** As the maintainer, I want the diagnostic log to show when usage was measured, what it cost and what the estimate was based on, so that I can verify the numbers and diagnose failures.
 - **Acceptance Criteria (Gherkin Format):**
   - [ ] Given usage is measured, When the measurement ends, Then the log records the trigger (settings opened / after backup), duration, Dropbox request count, total bytes and file count, or an error code on failure — without paths
-  - [ ] Given a cached value is reused, When settings ask for usage, Then no measurement entry is logged (only a debug-level reuse note, if any)
+  - [ ] Given a cached value is reused, When settings ask for usage, Then no measurement entry (measured or failed) is logged
   - [ ] Given the estimate inputs are refreshed, When the refresh ends, Then the log records the vault size, the recent backup rate and the number of history days used — without paths or file names
 
 ### Could Have Features
 
-- **Manual re-measure:** a small "Measure now" action on the usage row that ignores the 15-minute reuse window. Not required: a backup already triggers a fresh measurement.
+- **Manual re-measure:** a small "Measure now" action on the usage row that ignores the 15-minute reuse window. Not required: a backup already triggers a fresh measurement. Not designed in this spec (deferred).
 
 ### Won't Have (This Phase)
 
@@ -188,17 +188,20 @@ With Diagnostic logging on, the maintainer opens settings and runs a backup; the
 - Rule 1: Usage counts only this vault's backup folder (the configured Dropbox vault folder), never other vaults or the rest of the account.
 - Rule 2: A value is reused for up to 15 minutes; a successful backup makes it stale immediately.
 - Rule 3: A failed measurement never replaces a successful one; with no successful value, usage is "not measured yet" — never 0.
-- Rule 4: Changing the Dropbox vault folder, disconnecting, or connecting another account discards the previous value.
+- Rule 4: Disconnecting or connecting another account discards the previous value. A Dropbox vault folder change takes effect after restarting Obsidian (as today); the new session starts without a value.
 - Rule 5: At most one measurement runs at a time; a request while one runs waits for its result instead of starting another.
 - Rule 6: The storage warning is evaluated only against a known (measured) value.
-- Rule 7: Measuring never delays or blocks a backup, retention or clean-up run, and a running backup is not slowed beyond the shared Dropbox request budget.
+- Rule 7: Measuring never delays or blocks a backup, retention or clean-up run; it shares the existing Dropbox request budget and runs at most one listing at a time.
+- Rule 8: While the settings tab is closed, no measurement is made; a backup only marks the value stale.
 
 **Edge Cases:**
-- Very large vault (tens of thousands of stored files) → measurement takes several seconds; the tab stays usable and shows the old value until it finishes.
+- Very large vault (≥ 20 000 stored files, ≥ 10 list requests) → measurement may take up to ~30 s; the tab stays usable and shows the old value until it finishes.
 - Dropbox rate-limits the measurement → the last value stays; the measurement is retried at the next trigger, not in a tight loop.
 - User disconnects while a measurement runs → its result is discarded.
-- User changes the vault folder while a measurement runs → its result is discarded; the next trigger measures the new folder.
-- New vault folder with no backups yet → usage shows 0 B as a real measured value (distinct from "not measured yet").
+- User changes the vault folder → nothing changes until Obsidian restarts; after the restart the new folder is measured.
+- First backup still uploading → usage counts the content uploaded so far; the estimate says there is not enough history.
+- Plugin disabled or Obsidian closed during a measurement → the measurement's result is ignored.
+- Connected but no backup yet (the vault folder does not exist on Dropbox) → usage shows 0 B as a real measured value (distinct from "not measured yet").
 - Settings tab closed before the measurement finishes → the value is kept for the next open; no error is shown.
 
 ## Success Metrics
@@ -207,8 +210,8 @@ With Diagnostic logging on, the maintainer opens settings and runs a backup; the
 
 - **Adoption:** On every connected install with backup history, the settings show a non-zero usage and estimate — 0 placeholder occurrences (today: 100 %).
 - **Engagement:** Usage is measured at most once per 15 minutes plus once after each successful backup; opening settings repeatedly within 15 minutes causes no extra Dropbox requests.
-- **Quality:** On Privat-Test (~12.8k files), the shown usage matches the size of the vault's Dropbox backup folder within 1 %; after 30 days of normal use, the estimate is within a factor of 2 of the measured usage for the same retention settings. Zero reports of settings input being reset by a background update.
-- **Business Impact:** The configured storage warning fires before the cap is reached on installs that exceed the warn threshold (today it never fires); fewer failed backups caused by a full Dropbox.
+- **Quality:** On Privat-Test (~12.8k files), the shown usage matches the size of the vault's Dropbox backup folder within 1 %; after 30 days with at least one backup per day on Privat-Test at default retention, the estimate is within a factor of 2 of the measured usage for the same retention settings. Zero reports of settings input being reset by a background update.
+- **Business Impact:** The configured storage warning fires before the cap is reached on installs that exceed the warn threshold (today it never fires), verified from `percent_of_cap` in the diagnostic log.
 
 ### Tracking Requirements
 
@@ -219,7 +222,7 @@ All tracking is local diagnostic logging (no telemetry), visible only with Diagn
 | Storage measured | trigger (settings opened / after backup), duration, Dropbox requests, total bytes, file count | Engagement and quality KPIs; measurement cost |
 | Storage measurement failed | trigger, error code, duration | Quality KPI; diagnose offline / rate-limit cases |
 | Estimate inputs refreshed | vault bytes, recent backup rate (snapshots/day), history days used | Quality KPI (estimate vs. measured usage) |
-| Storage warning shown (existing banner) | percentage, cap | Business-impact KPI; verify the warning fires |
+| Storage measured — `percent of cap` field (≥ warn % means the warning is shown) | percentage of cap | Business-impact KPI; verify the warning fires (no separate event) |
 
 ---
 
@@ -235,9 +238,9 @@ All tracking is local diagnostic logging (no telemetry), visible only with Diagn
 ### Assumptions
 - Users care about Archivist's own share of their Dropbox more than about the whole account (spec 001 F2 AC-5, S3); whole-account quota is out of scope.
 - Stored backup files are not compressed or encrypted, so the folder size reflects what the user pays for in Dropbox space.
-- The recent backup rate is a reasonable proxy for future growth; the estimate is labelled as an estimate.
+- The backup rate and new-content volume of the last ≤ 7 days predict future growth within the factor-2 quality KPI; the estimate is labelled as an estimate.
 - Spec 006 (docs screenshots) will supply plausible usage below the warn threshold and enough demo history for an estimate (its DS-3.6 forbids banners in shots).
-- The existing Dropbox request budget and retry behaviour are adequate for an occasional folder measurement.
+- The existing Dropbox request budget and retry behaviour carry at most one listing per 15 minutes plus one per backup while settings are open.
 
 ## Risks and Mitigations
 
@@ -247,7 +250,7 @@ All tracking is local diagnostic logging (no telemetry), visible only with Diagn
 | Background update rebuilds the tab and resets user input (known past bug) | High | Medium | Values available before the tab is built; updates must keep inputs intact (AC in Feature 1); regression test |
 | Estimate is far off and users trust it too much | Medium | Medium | Label as estimate with its basis; never below *Always keep*; quality KPI compares it with measured usage |
 | Warning appears in documentation screenshots | Low | Medium | Spec 006 supplies usage below the threshold (Assumptions) |
-| Stale value shown for a different folder/account after a change | Medium | Low | Discard on folder change, disconnect and reconnect (Rule 4) |
+| Stale value shown for a different folder/account after a change | Medium | Low | Discard on disconnect and reconnect; folder change only after restart (Rule 4) |
 | Users read the warning as a hard stop | Low | Low | Docs state the limits warn only (Feature 4); #204 tracks a real pause |
 
 ## Open Questions

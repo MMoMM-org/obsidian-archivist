@@ -16,7 +16,7 @@
 |----------|--------|-------|
 | requirements.md | completed | 5 features (3 Must, 2 Should), 29 acceptance criteria |
 | solution.md | completed | 6 ADRs confirmed 2026-12-15 |
-| plan/ | in_progress | |
+| plan/ | completed | 4 phases, 15 tasks |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
 
@@ -37,6 +37,8 @@
 | 2026-12-15 | PRD approved, continue to SDD | Estimate shown from ≥ 1 day of history; quality KPI: estimate within factor 2 of measured usage after 30 days. |
 | 2026-12-15 | SDD approved: ADR-1..6 confirmed | ADR-1 one listing for usage + history; ADR-2 content-addressed storage model (old estimator charged the full vault per FULL); ADR-3 SettingsLiveValues owns state, StorageProbe stateless; ADR-4 tri-state usage; ADR-5 triggers outside JobQueue; ADR-6 always-present rows, shared formatBytes. |
 | 2026-12-15 | Decomposition tier: Incremental | Classifier recommended Incremental (3 new components: SettingsLiveValues, historyProfile, util/format; 3 Must-Have features; 29 ACs). Accepted. |
+| 2026-12-15 | Plan written (4 phases) | Measurement + derivation → live values service → settings tab → wiring/docs/E2E. |
+| 2026-12-15 | Spec validation: Critical (2 HIGH, 5 FAIL) → all fixed in the documents | Post-backup re-measure only while the tab is shown; single flight keyed by generation; derived `after_backup` trigger; index loaded after usage, `loadIndex()` null handled; leading `/` in listing paths; PATH_NOT_FOUND → 0 B; `dispose()` on unload; clock clamp + NaN guard; no-FULL fallback; root files and unique-hash vault size in the estimate; PRD: folder change takes effect after restart, warning KPI from `percent_of_cap`, measurable wording. |
 | 2026-12-15 | Model tier: hard | Classifier recommended hard (novel_pattern=true — generation counter; high_risks=1; adr_count=6). Accepted. |
 
 ## Context
