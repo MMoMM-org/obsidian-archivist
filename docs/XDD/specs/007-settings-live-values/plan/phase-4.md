@@ -34,7 +34,7 @@ phase: 4
 
 Connects the service to the plugin lifecycle, aligns the docs, and proves the whole path end to end.
 
-- [ ] **T4.1 `main.ts` wiring and lifecycle triggers** `[activity: integration]`
+- [x] **T4.1 `main.ts` wiring and lifecycle triggers** `[activity: integration]`
 
   1. Prime: SDD integration points and gotchas `[ref: SDD/Integration Points]` `[ref: SDD/Implementation Gotchas]`
   2. Test (lifecycle/integration level, using the existing harness patterns): onload with tokens → `liveValues.usage.state === 'unmeasured'` before the tab exists; without tokens → `disconnected`; a committed backup calls `invalidate('backup_succeeded')` then `settingsTab.refresh()`; **backup success with the settings tab hidden → no probe call**; disconnect → `disconnected` and no listing; OAuth callback → `invalidate('connected')` before `refresh()` (also when it fires before step 15 — no TDZ error); `onunload` → `dispose()` `[ref: PRD/AC-F1.3]` `[ref: PRD/AC-F1.4]` `[ref: PRD/AC-F1.6]` `[ref: PRD/AC-F1.9]`
