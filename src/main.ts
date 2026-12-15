@@ -25,6 +25,9 @@ import { ErrorDetailsModal, type ErrorDetailsRecord } from './ui/ErrorDetailsMod
 import { DiagnosticsModal, manifestCacheDiagnostics } from './ui/DiagnosticsModal';
 import { MaintenanceScheduler } from './services/MaintenanceScheduler';
 import { StorageProbe } from './services/StorageProbe';
+import { SettingsLiveValues } from './services/SettingsLiveValues';
+import { vaultStatsOf } from './services/retention/historyProfile';
+import { estimateRetention } from './services/retention/estimator';
 import { ManifestCache } from './services/ManifestCache';
 import {
   bookRunFailure,
@@ -67,7 +70,7 @@ import { sha256hex } from './infra/Hasher';
 import { slugifyVaultName } from './util/paths';
 import { epochMsFromSnapshotId } from './util/time';
 import { S } from './ui/strings';
-import type { LiveValues, SettingsContext } from './ui/settings/context';
+import type { SettingsContext } from './ui/settings/context';
 import type { LocalIndex } from './model/Index';
 import type { NotifyFn } from './ui/NoticeCenter';
 import type { DropboxClient } from './infra/DropboxClient';
@@ -186,9 +189,6 @@ interface WorkspaceWithLeafState {
  */
 const NOTICE_PREFIX = 'Archivist: ';
 
-/** T4.1: temporary settings live values until SettingsLiveValues is wired in. */
-const UNMEASURED_PLACEHOLDER: LiveValues = { usage: { state: 'unmeasured' }, profile: null };
-
 export default class ArchivistPlugin extends Plugin {
   private logger: Logger = createLogger(() => false);
   private oauthFlow: OAuthConnectFlow | null = null;
@@ -197,6 +197,8 @@ export default class ArchivistPlugin extends Plugin {
   private maintenanceScheduler: MaintenanceScheduler | null = null;
   private jobQueue: JobQueue | null = null;
   private settingsTab: ArchivistSettingTab | null = null;
+  // Field, not a step-15 const: the OAuth handler (step 2) may fire first (no TDZ).
+  private liveValues: SettingsLiveValues | null = null;
   // Exposed for integration tests via type assertion on the plugin instance.
   _backupService: BackupService | null = null;
   _restoreService: RestoreService | null = null;
@@ -265,6 +267,7 @@ export default class ArchivistPlugin extends Plugin {
         // Push the new email into the settings context and redraw the tab if
         // it's currently open. Without this, the tab stays in empty-state until
         // the user closes & reopens it.
+        this.liveValues?.invalidate('connected');
         await this.settingsTab?.refresh();
       } catch (err) {
         this.logger.error('oauth_callback_failed', {
@@ -604,13 +607,6 @@ export default class ArchivistPlugin extends Plugin {
     });
     this.maintenanceScheduler = maintenanceScheduler;
 
-    // StorageProbe — constructed but unused until SettingsLiveValues is wired (spec 007 phase 4).
-    const storageProbe = new StorageProbe({
-      dropbox: dropboxProxy,
-      vaultPrefix,
-    });
-    void storageProbe; // referenced to prevent unused-variable lint
-
     // ---------------------------------------------------------------------------
     // Step 9: ManifestCache + RestoreService + RestoreOperations
     // ---------------------------------------------------------------------------
@@ -840,6 +836,9 @@ export default class ArchivistPlugin extends Plugin {
           noticeCenter.clearPersistent('BACKUP_ERROR');
           lastErrorRef.current = null;
           noticeCenter.showSuccess(success.toast);
+          // Stored bytes changed; the tab measures again only while it is shown.
+          this.liveValues?.invalidate('backup_succeeded');
+          void this.settingsTab?.refresh();
           // After the backup job settled, never inside it: retention is its
           // own job and starts behind this backup (FIFO).
           await maintenanceScheduler.scheduleRetentionIfDue();
@@ -1406,6 +1405,16 @@ export default class ArchivistPlugin extends Plugin {
     // ---------------------------------------------------------------------------
     // Step 15: Settings tab
     // ---------------------------------------------------------------------------
+    const existingTokens = await tokenStore.load().catch(() => null);
+    // Storage use and the retention profile, measured outside the JobQueue (spec 007 ADR-5).
+    const liveValues = new SettingsLiveValues({
+      probe: new StorageProbe({ dropbox: dropboxProxy, vaultPrefix }),
+      loadVaultStats: async () => vaultStatsOf(await pluginStore.loadIndex()),
+      getRetention: () => cachedRef.settings.retention,
+      connected: existingTokens !== null,
+      logger: this.logger,
+    });
+    this.liveValues = liveValues;
     const settingsContext: SettingsContext = {
       getSettings: () => cachedRef.settings,
       updateSettings: async (patch) => {
@@ -1415,11 +1424,11 @@ export default class ArchivistPlugin extends Plugin {
       },
       deviceDesignated: true,
       dropboxAccountEmail: null,
-      // T4.1: replaced by SettingsLiveValues (liveValues = live.current() before the tab exists).
-      liveValues: UNMEASURED_PLACEHOLDER,
+      // Pre-populated before the tab exists (see the note below).
+      liveValues: liveValues.current(),
       live: {
-        fetch: () => Promise.resolve(UNMEASURED_PLACEHOLDER),
-        current: () => UNMEASURED_PLACEHOLDER,
+        fetch: () => liveValues.refresh(),
+        current: () => liveValues.current(),
       },
       device: {
         isDesignated: () => Promise.resolve(true),
@@ -1440,6 +1449,7 @@ export default class ArchivistPlugin extends Plugin {
         disconnect: async () => {
           // Tokens first, then the local manifest copies (ADR-9).
           await disconnectWithCacheClear(() => tokenStore.clear(), manifestCache, notify);
+          this.liveValues?.invalidate('disconnected');
           // Settings tab needs to switch back to the empty-state view.
           await this.settingsTab?.refresh();
         },
@@ -1451,7 +1461,7 @@ export default class ArchivistPlugin extends Plugin {
           activeWindow.open(result.url, '_blank');
         },
       },
-      estimateRetention: () => ({ snapshots: 0, gb: 0 }),
+      estimateRetention,
       manifestCache: {
         clear: () => clearCacheWithNotice(manifestCache, notify),
       },
@@ -1463,7 +1473,6 @@ export default class ArchivistPlugin extends Plugin {
     // no extra update(). Skipping this caused a real-world bug in the old
     // imperative tab: an async field resolving a few hundred ms after open
     // rebuilt the whole tab and wiped the in-progress Vault-prefix input.
-    const existingTokens = await tokenStore.load().catch(() => null);
     if (existingTokens?.dropbox_account_email) {
       settingsContext.dropboxAccountEmail = existingTokens.dropbox_account_email;
     }
@@ -1702,6 +1711,8 @@ export default class ArchivistPlugin extends Plugin {
     // every job still waiting (ADR-10). A running backup is not aborted.
     this.jobQueue?.close();
     this.jobQueue = null;
+    this.liveValues?.dispose();
+    this.liveValues = null;
     super.onunload();
   }
 
