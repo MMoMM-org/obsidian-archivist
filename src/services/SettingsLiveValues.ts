@@ -6,7 +6,8 @@
 // owner of when to measure and what to keep (spec 007 ADR-3): a value is
 // reused for 15 minutes, a successful backup makes it stale, at most one
 // measurement runs per generation, a failure never replaces a good value,
-// and results that finish after a backup, a (re)connect or unload are
+// a failure is not retried for FAILURE_BACKOFF_MS (the tab re-renders on
+// every edit) unless an invalidation clears the backoff, and results that finish after a backup, a (re)connect or unload are
 // discarded. `refresh()` never rejects; `current()` does no I/O.
 //
 // Logs are debug-level metadata only (no paths, no hashes); a reused value
@@ -26,6 +27,8 @@ export type LiveValuesInvalidation = 'backup_succeeded' | 'connected' | 'disconn
 type MeasureTrigger = 'settings_opened' | 'after_backup';
 
 const DEFAULT_TTL_MS = 15 * 60_000;
+/** After a failed measurement, `refresh()` does not probe again for this long. */
+export const FAILURE_BACKOFF_MS = 60_000;
 
 export interface SettingsLiveValuesDeps {
   probe: Pick<StorageProbe, 'measure'>;
@@ -38,16 +41,20 @@ export interface SettingsLiveValuesDeps {
   logger: Logger;
   now?: () => number;
   ttlMs?: number;
+  failureBackoffMs?: number;
 }
 
 export class SettingsLiveValues {
   private readonly deps: SettingsLiveValuesDeps;
   private readonly now: () => number;
   private readonly ttlMs: number;
+  private readonly failureBackoffMs: number;
   private usage: UsageReading;
   private profile: RetentionProfile | null = null;
   /** Set by a successful backup; cleared only by a current-generation measurement. */
   private forceStale = false;
+  /** Time of the last failed current-generation measurement; cleared by success and invalidation. */
+  private failedAt: number | null = null;
   /** Bumped by every invalidation and by dispose; older results are discarded. */
   private generation = 0;
   private flight: { gen: number; promise: Promise<LiveValues> } | null = null;
@@ -57,6 +64,7 @@ export class SettingsLiveValues {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
     this.ttlMs = deps.ttlMs ?? DEFAULT_TTL_MS;
+    this.failureBackoffMs = deps.failureBackoffMs ?? FAILURE_BACKOFF_MS;
     this.usage = deps.connected ? { state: 'unmeasured' } : { state: 'disconnected' };
   }
 
@@ -71,18 +79,24 @@ export class SettingsLiveValues {
     if (this.usage.state === 'measured' && !this.isStale(this.usage.measured_at)) {
       return Promise.resolve(this.current());
     }
+    if (this.failedAt !== null && this.now() - this.failedAt < this.failureBackoffMs) {
+      return Promise.resolve(this.current());
+    }
     // Single flight per generation: a flight from an older generation is never joined.
     if (this.flight && this.flight.gen === this.generation) return this.flight.promise;
     const gen = this.generation;
-    const promise = this.measure(gen).finally(() => {
-      if (this.flight?.gen === gen) this.flight = null;
-    });
+    const promise = this.measure(gen)
+      .catch((err: unknown) => this.onUnexpectedError(gen, err))
+      .finally(() => {
+        if (this.flight?.gen === gen) this.flight = null;
+      });
     this.flight = { gen, promise };
     return promise;
   }
 
   invalidate(reason: LiveValuesInvalidation): void {
     this.generation++;
+    this.failedAt = null;
     if (reason === 'backup_succeeded') {
       this.forceStale = true; // keep the value; measure on the next refresh
       return;
@@ -114,7 +128,8 @@ export class SettingsLiveValues {
       summary = await this.deps.probe.measure();
     } catch (err) {
       if (this.isCurrent(gen)) {
-        // The last good value stays (PRD F1 Rule 3); retried at the next trigger.
+        // The last good value stays (PRD F1 Rule 3); retried after the backoff.
+        this.failedAt = this.now();
         this.deps.logger.debug('storage_measure_failed', {
           trigger,
           code: err instanceof ArchivistError ? err.code : 'UNKNOWN',
@@ -127,6 +142,7 @@ export class SettingsLiveValues {
 
     this.usage = { state: 'measured', bytes: summary.total_bytes, measured_at: summary.measured_at };
     this.forceStale = false;
+    this.failedAt = null;
     this.deps.logger.debug('storage_measured', {
       trigger,
       ms: this.now() - startedMs,
@@ -142,6 +158,20 @@ export class SettingsLiveValues {
     if (!this.isCurrent(gen)) return this.current();
     this.profile = historyProfile(summary, stats, this.now());
     this.logProfile(stats, this.profile);
+    return this.current();
+  }
+
+  /** A throw after the probe (cap, profile, logging) keeps the usage, drops the profile, never rejects. */
+  private onUnexpectedError(gen: number, err: unknown): LiveValues {
+    if (!this.isCurrent(gen)) return this.current();
+    this.profile = null;
+    try {
+      this.deps.logger.debug('settings_live_values_failed', {
+        code: err instanceof ArchivistError ? err.code : 'UNKNOWN',
+      });
+    } catch {
+      // The logger itself failed; nothing more to report.
+    }
     return this.current();
   }
 

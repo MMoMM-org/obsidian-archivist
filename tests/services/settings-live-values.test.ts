@@ -8,7 +8,7 @@
 // Error Handling, System-Wide Patterns (Logging); plan phase-2 T2.1.
 
 import { describe, expect, it, vi } from 'vitest';
-import { SettingsLiveValues } from '../../src/services/SettingsLiveValues';
+import { FAILURE_BACKOFF_MS, SettingsLiveValues } from '../../src/services/SettingsLiveValues';
 import type { StorageListingSummary } from '../../src/services/StorageProbe';
 import type { VaultStats } from '../../src/services/retention/historyProfile';
 import type { Logger, LogPayload } from '../../src/infra/Logger';
@@ -112,6 +112,7 @@ function makeLive(
     connected?: boolean;
     loadVaultStats?: () => Promise<VaultStats | null>;
     retention?: RetentionSettings;
+    getRetention?: () => RetentionSettings;
   } = {},
 ) {
   const clock = new FakeClock();
@@ -121,7 +122,7 @@ function makeLive(
   const live = new SettingsLiveValues({
     probe,
     loadVaultStats,
-    getRetention: () => opts.retention ?? DEFAULT_SETTINGS.retention,
+    getRetention: opts.getRetention ?? (() => opts.retention ?? DEFAULT_SETTINGS.retention),
     connected: opts.connected ?? true,
     logger,
     now: clock.now,
@@ -248,15 +249,64 @@ describe('SettingsLiveValues — failures', () => {
   });
 
   it('stays unmeasured when the first measurement fails, and never rejects', async () => {
-    const { live, probe, logger } = makeLive();
+    const { live, clock, probe, logger } = makeLive();
     probe.failNext(new Error('boom'));
     await expect(live.refresh()).resolves.toEqual({ usage: { state: 'unmeasured' }, profile: null });
     expect(logger.lastDebug('storage_measure_failed')).toMatchObject({ trigger: 'settings_opened', code: 'UNKNOWN' });
-    // Retried at the next trigger.
+    // Retried at the next trigger once the failure backoff has passed.
+    clock.advance(FAILURE_BACKOFF_MS);
     probe.failNext(new AuthError('TOKEN_REVOKED', 'revoked', false));
     await live.refresh();
     expect(probe.calls).toBe(2);
     expect(logger.lastDebug('storage_measure_failed')).toMatchObject({ code: 'TOKEN_REVOKED' });
+  });
+});
+
+describe('SettingsLiveValues — failure backoff', () => {
+  it('does not probe again right after a failed measurement', async () => {
+    const { live, clock, probe } = makeLive();
+    probe.failNext(new Error('boom'));
+    await live.refresh();
+    clock.advance(FAILURE_BACKOFF_MS - 1);
+    await expect(live.refresh()).resolves.toEqual({ usage: { state: 'unmeasured' }, profile: null });
+    expect(probe.calls).toBe(1);
+  });
+
+  it('probes again once the backoff has passed', async () => {
+    const { live, clock, probe, autoMeasure } = makeLive();
+    probe.failNext(new Error('boom'));
+    await live.refresh();
+    clock.advance(FAILURE_BACKOFF_MS);
+    autoMeasure(1 * GIB);
+    const v = await live.refresh();
+    expect(probe.calls).toBe(2);
+    expect(v.usage).toMatchObject({ state: 'measured', bytes: 1 * GIB });
+  });
+
+  it.each(['backup_succeeded', 'connected'] as const)('invalidate(%s) clears the backoff', async (reason) => {
+    const { live, probe, autoMeasure } = makeLive();
+    probe.failNext(new Error('boom'));
+    await live.refresh();
+    live.invalidate(reason);
+    autoMeasure(1 * GIB);
+    await live.refresh();
+    expect(probe.calls).toBe(2);
+  });
+});
+
+describe('SettingsLiveValues — never rejects after the probe', () => {
+  it('resolves with the measured usage when getRetention throws', async () => {
+    const { live, logger, autoMeasure } = makeLive({
+      getRetention: () => {
+        throw new Error('/My-Vault/settings broken');
+      },
+    });
+    autoMeasure(1 * GIB);
+    const v = await live.refresh();
+    expect(v.usage).toMatchObject({ state: 'measured', bytes: 1 * GIB });
+    expect(v.profile).toBeNull();
+    expect(live.current()).toEqual(v);
+    expect(logger.lastDebug('settings_live_values_failed')).toEqual({ code: 'UNKNOWN' });
   });
 });
 
