@@ -46,7 +46,8 @@
 				"assets": [
 					{ "path": "build/main.js", "label": "main.js" },
 					{ "path": "build/manifest.json", "label": "manifest.json" },
-					{ "path": "build/styles.css", "label": "styles.css" }
+					{ "path": "build/styles.css", "label": "styles.css" },
+					{ "path": "scripts/restore.mjs", "label": "restore.mjs" }
 				]
 			}
 		]
