@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: Settings tab and Retention rows"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 3
 ---
@@ -39,7 +39,7 @@ Makes the settings tab carry live values and render the usage row, the warning a
 - [ ] **T3.1 Context and tab carry `LiveValues`** `[activity: frontend-ui]`
 
   1. Prime: async-field pattern and race guard `[ref: SDD/Pattern Documentation]` `[ref: SDD/Runtime View; Primary Flow]`
-  2. Test (update `tests/ui/settings-tab.test.ts` and the shared fakes): the header-triggered fetch calls `live.fetch()` and writes `ctx.liveValues`; a changed reading (state, bytes, `measured_at`, `stale`, profile identity) schedules one `update()`, an unchanged one none; a rejecting `live.fetch` keeps the cached `liveValues` (existing per-field fallback); a forced `refresh()` while the tab is hidden (`containerEl.isShown()` false) reads `live.current()` and starts no measurement; the tab closed before `live.fetch` resolves → no throw, and the next open shows the measured value without a new probe call; designated-toggle race tests still pass unchanged; an input row's `Setting` survives an update triggered by a late measurement (key stability) `[ref: PRD/AC-F1.4]` `[ref: PRD/AC-F1.5]`
+  2. Test (update `tests/ui/settings-tab.test.ts` and the shared fakes): the header-triggered fetch calls `live.fetch()` and writes `ctx.liveValues`; a changed reading (state, bytes, `measured_at`, profile identity) schedules one `update()`, an unchanged one none; a rejecting `live.fetch` keeps the cached `liveValues` (existing per-field fallback); a forced `refresh()` while the tab is hidden (`containerEl.isShown()` false) reads `live.current()` and starts no measurement; the tab closed before `live.fetch` resolves → no throw, and the next open shows the measured value without a new probe call; designated-toggle race tests still pass unchanged; an input row's `Setting` survives an update triggered by a late measurement (key stability) `[ref: PRD/AC-F1.4]` `[ref: PRD/AC-F1.5]`
   3. Implement: Update `SettingsContext` in `src/ui/settings/context.ts` per SDD (remove `dropboxUsedBytes`, `dropbox.getUsedBytes`, `getRetentionProfile`; add `liveValues`, `live`); update `AsyncFields`, `fetchAsyncFields`, `applyFetched` in `src/ui/SettingsTab.ts` (change detection on state, bytes, `measured_at`, profile identity; visibility check per SDD gotcha); update every settings test fake to the new members (shared helper where one exists). `main.ts` gets a temporary context member set that type-checks (real wiring in T4.1).
   4. Validate: All settings tests pass; lint clean; types check.
   5. Success: Live values reach the renderers without I/O on the render path `[ref: SDD/Quality Requirements]`
