@@ -79,6 +79,21 @@ describe('estimateRetention — monotonic in every window setting', () => {
     });
   }
 
+  it('bytes never drop while the floor binds even when an INC manifest outweighs a FULL one', () => {
+    // Small vault: FULL fallback (files × 160 B) can fall below the 4 KiB INC fallback.
+    const p = profile({
+      vault_bytes: 10 * 1024,
+      fixed_bytes: 0,
+      churn_bytes_per_day: 0,
+      full_manifest_bytes: 1024,
+      inc_manifest_bytes: 8 * 1024,
+    });
+    const a = estimateRetention(p, withRetention({ always_keep_n: 5000, monthly_years: 1, daily_days: 30 }));
+    const b = estimateRetention(p, withRetention({ always_keep_n: 5000, monthly_years: 10, daily_days: 365 }));
+    expect(b.snapshots).toBeGreaterThanOrEqual(a.snapshots);
+    expect(b.gb).toBeGreaterThanOrEqual(a.gb);
+  });
+
   it('daily_days 30 → 60 raises both count and bytes', () => {
     const a = estimateRetention(profile(), withRetention({ daily_days: 30 }));
     const b = estimateRetention(profile(), withRetention({ daily_days: 60 }));

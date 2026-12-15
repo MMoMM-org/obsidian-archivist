@@ -69,7 +69,9 @@ export function estimateRetention(
   const totalBytes =
     profile.vault_bytes // current content, stored once (content-addressed)
     + profile.churn_bytes_per_day * retainedChangeDays // older versions kept alive by retained snapshots
-    + fullCount * profile.full_manifest_bytes // FULL manifests list every file
+    // FULL manifests list every file; charged at least an INC's size so a growing
+    // window that turns INCs into FULLs under the keep-N floor never lowers bytes (PRD F3.3).
+    + fullCount * Math.max(profile.full_manifest_bytes, profile.inc_manifest_bytes)
     + (snapshots - fullCount) * profile.inc_manifest_bytes
     + profile.fixed_bytes; // snapshot index, HEAD, vault meta (measured)
 
