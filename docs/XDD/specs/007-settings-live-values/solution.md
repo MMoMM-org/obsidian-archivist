@@ -364,6 +364,7 @@ SettingsContext (MODIFIED):
   + live: { fetch(): Promise<LiveValues>, current(): LiveValues }
                                                   # fetch: header-render fetch while the tab is shown;
                                                   # current: forced refresh() while the tab is hidden (no measurement)
+  + now?: () => number                            # optional clock for the "measured <age>" text; default Date.now() (test seam)
   ~ estimateRetention(profile: RetentionProfile, settings: PluginSettings): RetentionEstimate   # profile now the new shape
 ```
 
