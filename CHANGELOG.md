@@ -1,3 +1,9 @@
+## [0.18.0](https://github.com/MMoMM-org/obsidian-archivist/compare/0.17.2...0.18.0) (2026-12-15)
+
+### Features
+
+* **settings:** show real storage use and retention estimate ([#187](https://github.com/MMoMM-org/obsidian-archivist/issues/187)) ([#206](https://github.com/MMoMM-org/obsidian-archivist/issues/206)) ([19c1efa](https://github.com/MMoMM-org/obsidian-archivist/commit/19c1efab6fa068638d34cd5aac457f8b2a18b489)), closes [#203](https://github.com/MMoMM-org/obsidian-archivist/issues/203) [#204](https://github.com/MMoMM-org/obsidian-archivist/issues/204)
+
 ## [0.17.2](https://github.com/MMoMM-org/obsidian-archivist/compare/0.17.1...0.17.2) (2026-12-15)
 
 ### Bug Fixes
