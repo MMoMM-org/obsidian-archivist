@@ -26,7 +26,6 @@ const F8_TABLE: Record<string, string[]> = {
   'schedule.active_window_enabled': ['quiet hours', 'night'],
   'retention.daily_days': ['prune', 'keep'],
   'retention.storage_hard_limit_gb': ['quota', 'space'],
-  'advanced.dry_run_mode': ['test', 'simulate'],
   'advanced.diagnostic_logging': ['debug', 'log'],
   'actionRow:Local manifest cache': ['reset', 'local data', 'troubleshoot'],
 };

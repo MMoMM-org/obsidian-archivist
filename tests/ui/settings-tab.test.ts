@@ -511,7 +511,7 @@ describe('ArchivistSettingTab — setControlValue', () => {
     const h = makeHarness();
     h.failSaves(new Error('disk full'));
     h.tab.getSettingDefinitions();
-    const first = h.tab.setControlValue('advanced.dry_run_mode', true);
+    const first = h.tab.setControlValue('advanced.diagnostic_logging', true);
     h.ctx.updateSettings = () => Promise.resolve();
     const second = h.tab.setControlValue('ui.device_designated', false);
     await Promise.all([first, second]);
@@ -552,7 +552,7 @@ describe('ArchivistSettingTab — setControlValue', () => {
       h.failSaves(new Error('disk full'));
       h.tab.getSettingDefinitions();
 
-      await expect(h.tab.setControlValue('advanced.dry_run_mode', true)).resolves.toBeUndefined();
+      await expect(h.tab.setControlValue('advanced.diagnostic_logging', true)).resolves.toBeUndefined();
       vi.advanceTimersByTime(UPDATE_DEBOUNCE_MS);
       expect(h.tab._updateCalls).toBe(1);
       vi.advanceTimersByTime(10 * UPDATE_DEBOUNCE_MS);

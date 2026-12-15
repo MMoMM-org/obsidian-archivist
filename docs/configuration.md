@@ -72,7 +72,6 @@ how these settings interact and tuning guidance.
 |------|------|---------|-------------|
 | `reconcile_scan_enabled` | `boolean` | `true` | Enable reconcile scan on startup — rebuilds the change queue from a vault-wide diff against the last manifest. |
 | `exclusion_globs` | `string[]` | `[]` | One pattern per line. Supports `*`, `**`, `?`, and `[abc]` character classes. Example: `.trash/**`. |
-| `dry_run_mode` | `boolean` | `false` | Dry-run mode — runs the backup pipeline without actually uploading to Dropbox. Useful for verifying scope and exclusions. |
 | `vault_prefix` | `string` | `''` | Folder name under `Apps/Archivist/`. Lowercase letters, numbers, hyphens, underscores. Changing this requires restarting Obsidian; if the new folder already has backups from another vault, the next launch shows the Adopt dialog. See [docs/operations/connecting-existing-backup.md](operations/connecting-existing-backup.md). |
 | `diagnostic_logging` | `boolean` | `false` | Diagnostic logging — when enabled, the developer console emits per-file paths, full error messages and FSM/cache transitions. Off by default to avoid disclosing vault contents in logs. |
 | `upload_parallelism` | `number` | `2` | Concurrent uploads. Range: 1–8. Higher values speed up backups on accounts with generous Dropbox API budgets but risk rate-limit (429) cycles on Plus-tier accounts. |
@@ -84,9 +83,6 @@ how these settings interact and tuning guidance.
   `2` — the floor protects you from the "no-changes day" footgun. See
   [docs/operations/retention-guide.md](operations/retention-guide.md) for the
   full explanation.
-- `dry_run_mode` and `diagnostic_logging` are useful together when validating
-  a vault-prefix change or a new `exclusion_globs` pattern without committing
-  to a real upload.
 - `upload_parallelism` defaults to `2` for safety on Dropbox Plus accounts.
   Raise it only if you're on a Professional/Business account and you've
   observed slow throughput without 429 noise in the developer console.

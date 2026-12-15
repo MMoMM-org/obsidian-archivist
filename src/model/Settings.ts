@@ -61,7 +61,6 @@ export interface NotificationSettings {
 export interface AdvancedSettings {
   reconcile_scan_enabled: boolean;
   exclusion_globs: string[];
-  dry_run_mode: boolean;
   vault_prefix: string;
   diagnostic_logging: boolean;
   upload_parallelism: number;
@@ -173,7 +172,6 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   advanced: {
     reconcile_scan_enabled: true,
     exclusion_globs: [],
-    dry_run_mode: false,
     vault_prefix: '',
     diagnostic_logging: false,
     upload_parallelism: 2,
@@ -259,7 +257,6 @@ export function isAdvancedSettings(v: unknown): v is AdvancedSettings {
   return (
     typeof v.reconcile_scan_enabled === 'boolean' &&
     isStringArray(v.exclusion_globs) &&
-    typeof v.dry_run_mode === 'boolean' &&
     typeof v.vault_prefix === 'string' &&
     typeof v.diagnostic_logging === 'boolean' &&
     typeof v.upload_parallelism === 'number' &&

@@ -165,11 +165,6 @@ these only when you have a specific reason.
   skip in backups. Use this to exclude transient or sensitive folders.
   Patterns support `*`, `**`, `?`, and `[abc]` character classes.
   Example: `.trash/**` to skip the Obsidian trash folder.
-- **Dry-run mode (no uploads)** runs the full backup pipeline without
-  actually writing to Dropbox. Useful when validating a `vault_prefix`
-  change, a new `exclusion_globs` pattern, or simply checking that the
-  plugin can see all the files it should. Turn off before you expect
-  data to actually land on Dropbox.
 - **Dropbox vault folder** is the folder name under `Apps/Archivist/`.
   Defaults to a slug of the vault name. Change it if you back up several
   vaults from one Dropbox account and want them in distinct folders. If

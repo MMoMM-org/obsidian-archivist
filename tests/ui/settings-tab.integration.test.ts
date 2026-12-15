@@ -272,7 +272,6 @@ const INVENTORY: ReadonlyArray<{ heading: string; labels: readonly string[] }> =
     labels: [
       'Exclusion globs',
       'Enable reconcile scan on startup',
-      'Dry-run mode (no uploads)',
       'Diagnostic logging (paths visible in logs)',
       'Dropbox vault folder',
       'Concurrent uploads',
@@ -327,7 +326,6 @@ const CONTROLS: readonly ControlCase[] = [
     stored: ['Archive/**', '*.bak'],
   },
   { key: 'advanced.reconcile_scan_enabled', shown: false, write: true, stored: true },
-  { key: 'advanced.dry_run_mode', shown: true, write: false, stored: false },
   { key: 'advanced.diagnostic_logging', shown: true, write: false, stored: false },
   { key: 'advanced.vault_prefix', shown: 'my-vault_01', write: 'other-vault', stored: 'other-vault' },
   { key: 'advanced.upload_parallelism', shown: 4, write: 6, stored: 6 },

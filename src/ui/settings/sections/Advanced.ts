@@ -67,18 +67,6 @@ export function renderAdvanced(host: SectionHost, ctx: SettingsContext): void {
     },
   });
 
-  // ---- Dry-run toggle -----------------------------------------------------
-  host.field({
-    kind: 'toggle',
-    key: 'advanced.dry_run_mode',
-    label: S.SETTINGS_DRY_RUN,
-    aliases: S.ALIASES_DRY_RUN,
-    value: a.dry_run_mode,
-    onChange: (v) => {
-      return ctx.updateSettings({ advanced: merge(ctx.getSettings().advanced, { dry_run_mode: v }) });
-    },
-  });
-
   // ---- Diagnostic logging toggle ------------------------------------------
   host.field({
     kind: 'toggle',
