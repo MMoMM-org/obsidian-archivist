@@ -1,3 +1,9 @@
+## [0.17.2](https://github.com/MMoMM-org/obsidian-archivist/compare/0.17.1...0.17.2) (2026-12-15)
+
+### Bug Fixes
+
+* **settings:** remove the dry-run mode setting that had no effect ([#202](https://github.com/MMoMM-org/obsidian-archivist/issues/202)) ([9c03bbf](https://github.com/MMoMM-org/obsidian-archivist/commit/9c03bbfd65d2bfd2e7a61b3e11c4c5d9a4e656c3)), closes [#188](https://github.com/MMoMM-org/obsidian-archivist/issues/188)
+
 ## [0.17.1](https://github.com/MMoMM-org/obsidian-archivist/compare/0.17.0...0.17.1) (2026-12-15)
 
 ### Bug Fixes
