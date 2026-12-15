@@ -82,9 +82,9 @@ matches one of the profiles below.
   fewer round-trips per large file. A full backup uploads only content
   that is not on Dropbox yet, but it still reads and hashes every file,
   so keep `full_cadence` weekly and leave `chain_limit_incs` at the
-  default unless restores are slow. Watch
-  *Estimated storage in use* in the settings tab; tune retention windows
-  if it climbs faster than expected.
+  default unless restores are slow. Watch the *Storage in use* row in
+  the Retention section; tune retention windows if it climbs faster
+  than expected.
 - **Bandwidth-constrained (slow upload, metered connection).** Turn
   **Active window enabled** on and set the window to off-peak hours.
   Drop `upload_parallelism` to `1`. Leave `chunk_size_mb` at the
@@ -119,11 +119,42 @@ model.
   per calendar day survives, then past the daily window only the newest
   per calendar month, up to the configured year horizon.
 - **Hard storage limit (GB)** and **Warn at percent of cap** are
-  informational only in the current implementation. They drive the
-  settings-tab storage indicator but do not enforce uploads — incremental
-  and full backups proceed regardless of usage versus the limit. The
-  warning is the operational signal; act on it by lowering retention
-  windows.
+  informational only. When the measured usage reaches the warn percentage
+  of the cap, the Retention section shows a warning ("Archivist backups
+  are using N% of the configured storage cap…"). Setting either value to
+  0 turns the warning off. The limits never throttle or stop a backup —
+  incremental and full backups run regardless of usage versus the limit.
+  The warning is the operational signal; act on it by raising the cap or
+  lowering retention windows.
+
+Below the limits, two read-only rows show live values:
+
+- **Storage in use** is the size of this vault's backup folder on
+  Dropbox — only this vault's folder, not the whole Dropbox account and
+  not other vaults that back up to the same account. It reads "Storage in
+  use: 4.2 GB of 200 GB (2 %), measured 5 minutes ago." (without the cap
+  part when the cap is 0). Archivist measures it when you open settings
+  and reuses the result for 15 minutes; after a successful backup, the
+  next time you open settings it measures again. Settings open without
+  waiting, and the row updates in place when the measurement finishes.
+  If a measurement fails (offline, rate limit, Dropbox error), the last
+  successful value stays, with its age. Before you connect Dropbox the
+  row says "available after you connect Dropbox."; until the first
+  measurement succeeds it says "not measured yet." — never 0. The
+  storage warning only ever uses a measured value, so it never appears
+  while usage is unknown.
+- **Estimate** projects how many snapshots and how much storage your
+  current retention settings will keep once they reach steady state, for
+  example "Estimate: about 529 snapshots kept, about 3.1 GB. Based on
+  this vault's size and its backups over the last 7 days." Its inputs are
+  this vault's size from the local index on this device and its backups
+  over the last 7 days (fewer while the history is shorter). It updates
+  as you change any retention setting or the full-backup cadence, without
+  contacting Dropbox. It is a projection, not the current keep-set: to see
+  which snapshots retention would keep and prune today, run
+  [*Preview retention (dry run)*](operations/retention-guide.md#preview-retention-dry-run).
+  Until a day has passed since this vault's first backup, the row says
+  "not enough backup history yet."
 
 The interaction to watch out for: a "no-changes" incremental doesn't
 create a new snapshot, so today's daily-tier bucket can stay empty even

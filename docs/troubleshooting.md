@@ -54,12 +54,14 @@ complete the OAuth flow. Backups resume automatically on the next
 scheduler tick. The banner disappears as soon as the first
 post-reconnect backup commits successfully.
 
-### Backups paused — storage cap reached
+### "Archivist backups are using N% of the configured storage cap"
 
-Archivist defaults to a 200 GB hard limit on Dropbox usage. When the
-folder hits the cap, scheduled backups pause and the status bar
-surfaces a warning. Existing snapshots are **not** auto-deleted in
-this case — the cap is a brake, not a pruner.
+Archivist defaults to a 200 GB hard limit on Dropbox usage, with a
+warning at 80 % of it. When the measured size of this vault's backup
+folder reaches the warn percentage, the Retention section in settings
+shows this warning. The limit is informational: backups keep running
+even past the cap, and existing snapshots are **not** auto-deleted —
+the cap is a signal, neither a brake nor a pruner.
 
 Fix: either **raise the cap** under **Settings → Archivist → Retention
 → Hard storage limit (GB)**, or **shrink retention windows** (lower

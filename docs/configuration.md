@@ -47,8 +47,8 @@ settings tab groups fields into sections that match the H2 headings below.
 | `recent_hours` | `number` | `24` | Recent high-frequency window — every snapshot within this many hours back is kept. |
 | `daily_days` | `number` | `30` | Daily retention — keep one snapshot per local calendar day, up to this many days back. |
 | `monthly_years` | `number` | `3` | Monthly retention — keep one snapshot per local calendar month, up to this many years back. |
-| `storage_hard_limit_gb` | `number` | `200` | Hard storage limit (GB) — informational ceiling shown in the settings tab. |
-| `storage_warn_at_percent` | `number` | `80` | Surface a warning when used storage reaches this percentage of the hard limit. |
+| `storage_hard_limit_gb` | `number` | `200` | Hard storage limit (GB) — informational ceiling. The *Storage in use* row compares the measured size of this vault's backup folder on Dropbox against it. Backups are never throttled or stopped at the limit. `0` turns the warning off. |
+| `storage_warn_at_percent` | `number` | `80` | Show a warning in the Retention section when the measured usage of this vault's backup folder reaches this percentage of the hard limit. Usage is measured when settings open and reused for 15 minutes; after a successful backup the next settings visit measures again; no warning while usage is unknown. Informational only. `0` turns the warning off. |
 
 See [docs/operations/retention-guide.md](operations/retention-guide.md) for
 how these settings interact and tuning guidance.
