@@ -365,12 +365,23 @@ describe('OAuthConnectFlow.handleCallback — one-shot invalidation (SEC-H1)', (
       new Date(base + 14400 * 1000).toISOString(),
     );
     expect(result.dropbox_account_email).toBe('');
+    expect(result).not.toHaveProperty('dropbox_account_id');
 
     expect(tokenStore._saved).toHaveLength(1);
     expect(tokenStore._saved[0]).toMatchObject({
       access_token: 'acc-happy',
       refresh_token: 'ref-happy',
     });
+  });
+
+  it('keeps the account_id of the token response (#209)', async () => {
+    const { flow, tokenStore } = makeFlow();
+    const { state } = await flow.beginAuth();
+
+    const result = await flow.handleCallback({ state, code: 'authcode-id' });
+
+    expect(result.dropbox_account_id).toBe('acct-1');
+    expect(tokenStore._saved[0]).toMatchObject({ dropbox_account_id: 'acct-1' });
   });
 
   it('throws AuthError when the callback carries an error param (user denied)', async () => {

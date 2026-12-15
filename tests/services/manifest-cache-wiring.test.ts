@@ -193,7 +193,7 @@ describe('clearCacheOnAccountChange', () => {
     const notify = vi.fn();
 
     const cleared = await clearCacheOnAccountChange(
-      { previousEmail: 'old@example.com', nextEmail: 'new@example.com' }, cache, notify, makeLogger(),
+      { previousAccountId: 'dbid:old', nextAccountId: 'dbid:new' }, cache, notify, makeLogger(),
     );
 
     expect(cleared).toBe(true);
@@ -201,11 +201,11 @@ describe('clearCacheOnAccountChange', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it('keeps the cache for the same account even when the case differs', async () => {
+  it('keeps the cache when both tokens carry the same account id', async () => {
     const cache = makeClearer();
 
     const cleared = await clearCacheOnAccountChange(
-      { previousEmail: 'Me@Example.com', nextEmail: 'me@example.COM' }, cache, vi.fn(), makeLogger(),
+      { previousAccountId: 'dbid:same', nextAccountId: 'dbid:same' }, cache, vi.fn(), makeLogger(),
     );
 
     expect(cleared).toBe(false);
@@ -213,21 +213,21 @@ describe('clearCacheOnAccountChange', () => {
   });
 
   it.each([
-    ['no tokens before (first connect)', undefined, 'new@example.com'],
-    ['an empty stored email', '', 'new@example.com'],
-    ['a failed fetch of the new email', 'old@example.com', null],
-  ])('keeps the cache with %s', async (_label, previousEmail, nextEmail) => {
+    ['no stored account id (first connect, or tokens from before #209)', undefined, 'dbid:new'],
+    ['an empty stored account id', '', 'dbid:new'],
+    ['a token response without an account id', 'dbid:old', undefined],
+  ])('clears the cache with %s, since the account cannot be confirmed', async (_label, previousAccountId, nextAccountId) => {
     const cache = makeClearer();
 
-    expect(await clearCacheOnAccountChange({ previousEmail, nextEmail }, cache, vi.fn(), makeLogger())).toBe(false);
-    expect(cache.clearAll).not.toHaveBeenCalled();
+    expect(await clearCacheOnAccountChange({ previousAccountId, nextAccountId }, cache, vi.fn(), makeLogger())).toBe(true);
+    expect(cache.clearAll).toHaveBeenCalledOnce();
   });
 
   it('shows the partial notice when files remain, like disconnect', async () => {
     const notify = vi.fn();
 
     await clearCacheOnAccountChange(
-      { previousEmail: 'old@example.com', nextEmail: 'new@example.com' }, makeClearer(2), notify, makeLogger(),
+      { previousAccountId: 'dbid:old', nextAccountId: 'dbid:new' }, makeClearer(2), notify, makeLogger(),
     );
 
     expect(notify).toHaveBeenCalledExactlyOnceWith(S.MANIFEST_CACHE_CLEAR_PARTIAL);
@@ -239,13 +239,13 @@ describe('clearCacheOnAccountChange', () => {
     const logger = makeLogger();
 
     const cleared = await clearCacheOnAccountChange(
-      { previousEmail: 'old@example.com', nextEmail: 'new@example.com' }, cache, notify, logger,
+      { previousAccountId: 'dbid:old', nextAccountId: 'dbid:new' }, cache, notify, logger,
     );
 
     expect(cleared).toBe(false);
     expect(notify).not.toHaveBeenCalled();
     expect(logger.debug).toHaveBeenCalledExactlyOnceWith('manifest_cache_account_switch_clear_failed', { code: 'EACCES' });
-    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain('example.com');
+    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain('dbid:');
   });
 });
 

@@ -136,6 +136,30 @@ describe('TokenStore (SecretStorage backend, ADR-21)', () => {
       expect(await store.load()).toEqual(SAMPLE_TOKENS);
     });
 
+    it('round-trips the Dropbox account id (#209)', async () => {
+      const { store, plugin } = setup();
+      const withId: Tokens = { ...SAMPLE_TOKENS, dropbox_account_id: 'dbid:AAA' };
+
+      await store.save(withId);
+
+      expect(JSON.parse(plugin.app.secretStorage.getSecret(SECRET_ID)!).dropbox_account_id).toBe('dbid:AAA');
+      expect(await store.load()).toEqual(withId);
+    });
+
+    it('loads tokens saved before account ids were kept, without an id and without a warning', async () => {
+      const { store, plugin, logger } = setup();
+      plugin.app.secretStorage.setSecret(
+        SECRET_ID,
+        JSON.stringify({ schema_version: '1.0', ...SAMPLE_TOKENS }),
+      );
+
+      const loaded = await store.load();
+
+      expect(loaded).toEqual(SAMPLE_TOKENS);
+      expect(loaded).not.toHaveProperty('dropbox_account_id');
+      expect(logger.warnings).toHaveLength(0);
+    });
+
     it('returns null when secret was never set', async () => {
       const { store } = setup();
       expect(await store.load()).toBeNull();

@@ -88,7 +88,7 @@ What you should know about it:
 - **Checks.** Before a local copy is used, Archivist compares it with that snapshot's entry in the snapshot list on Dropbox: id, type, parent snapshot, creation time, device id, vault prefix and the full set of file hashes. A copy that is damaged or does not match is discarded and downloaded again. The lists of deleted paths and renames in a copy are not covered by this check, so a local process that edits a copy can change which deletions and renames Archivist shows. Restores still verify the content hash of every file they download.
 - **Clearing.** The cache is cleared when you:
   - click **Disconnect** in Settings → Dropbox account;
-  - connect a different Dropbox account (reconnecting the same account keeps it; if the account's email address cannot be read, the cache is kept);
+  - connect a different Dropbox account. Archivist tells accounts apart by Dropbox's account id, not the email address, because one email address can belong to several Dropbox accounts. Reconnecting the same account keeps the cache; when the account cannot be confirmed (such as the first reconnect after this change), the cache is cleared and rebuilt;
   - adopt another Dropbox folder for this vault, which changes the vault id;
   - click **Clear local manifest cache** in Settings → Advanced and confirm.
 

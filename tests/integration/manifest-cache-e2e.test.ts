@@ -354,7 +354,7 @@ describe('Integration e2e — identity and access', () => {
     const notify = vi.fn();
 
     const cleared = await clearCacheOnAccountChange(
-      { previousEmail: 'first@example.com', nextEmail: 'second@example.com' },
+      { previousAccountId: 'dbid:first', nextAccountId: 'dbid:second' },
       fix.manifestCache,
       notify,
       fix.logger,
@@ -375,7 +375,7 @@ describe('Integration e2e — identity and access', () => {
     await loadHistory(fix, NOTE_A);
 
     const cleared = await clearCacheOnAccountChange(
-      { previousEmail: 'first@example.com', nextEmail: 'First@Example.com' },
+      { previousAccountId: 'dbid:first', nextAccountId: 'dbid:first' },
       fix.manifestCache,
       vi.fn(),
       fix.logger,

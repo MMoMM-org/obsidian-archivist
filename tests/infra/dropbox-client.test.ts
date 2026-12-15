@@ -76,6 +76,7 @@ const SAMPLE_TOKENS: Tokens = {
   refresh_token: 'rt_static',
   access_token_expires_at: '2026-04-23T12:00:00.000Z',
   dropbox_account_email: 'user@example.com',
+  dropbox_account_id: 'dbid:user',
 };
 
 // Retry options that keep tests deterministic and fast. `sleep` records
@@ -146,6 +147,8 @@ describe('DropboxClient', () => {
     // own auto-refresh.
     expect(tokenStore._saved.length).toBeGreaterThanOrEqual(1);
     expect(tokenStore._saved[tokenStore._saved.length - 1]!.access_token).toBe('sl.u.NEW_FROM_SDK');
+    // The account id survives a refresh (#209): the switch check depends on it.
+    expect(tokenStore._saved[tokenStore._saved.length - 1]!.dropbox_account_id).toBe('dbid:user');
   });
 
   it('429_with_retry_after_waits_then_retries', async () => {
