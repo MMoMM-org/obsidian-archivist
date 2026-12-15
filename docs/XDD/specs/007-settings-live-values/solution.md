@@ -624,7 +624,7 @@ sequenceDiagram
 ### Error Handling
 
 - **Not connected** (`dropboxProxy` throws "not yet initialised", or no tokens): state `disconnected`, set at onload from tokens and by `invalidate('disconnected')`; `refresh` makes no call.
-- **Network / 5xx**: `DropboxClient` retries (5 attempts); a final failure is caught in `SettingsLiveValues.measure`, logged `storage_measure_failed {trigger, code, ms}`, last good value kept; retried at the next trigger, never in a loop.
+- **Network / 5xx**: `DropboxClient` retries (5 attempts); a final failure is caught in `SettingsLiveValues.measure`, logged `storage_measure_failed {trigger, code, ms}`, last good value kept. After a failure, `refresh()` does not start another measurement for `FAILURE_BACKOFF_MS` (60 s) — the settings tab re-renders on every edit, so without the backoff each keystroke would start a new listing; `invalidate()` (backup, connect, disconnect) clears the backoff. Every step after the probe (percent-of-cap, profile, logging) runs inside the same never-rejecting guard, so `refresh()` cannot reject.
 - **Rate limit (429)**: shared back-off in `DropboxClient`; same handling as above.
 - **Auth revoked** (`AuthError TOKEN_REVOKED`): logged as a failure code; the existing auth banners handle re-connect; `invalidate('connected')` after re-auth resets the state.
 - **Vault folder not created yet** (connected, no backup): `listFolderMeasured` throws `PathError PATH_NOT_FOUND` → the probe returns an empty summary → usage `measured`, 0 B; profile `null`.
