@@ -45,7 +45,7 @@ Establishes the measurement and the pure functions that turn a listing into usag
   4. Validate: Run with the live config (locally with secrets, or CI label `live-test`); read the step log for the recorded values (memory: a green CI step is not evidence).
   5. Success: The finding (moves / does not move) is written into SDD "Implementation Gotchas" and the ADR-1 trade-off text is corrected accordingly `[ref: SDD/Architecture Decisions; ADR-1]`. If the live run is not possible in this session, record "unverified" and continue — the result changes only a documented trade-off, not the design.
 
-- [ ] **T1.1 Shared byte and age formatting** `[activity: utility]` `[parallel: true]`
+- [x] **T1.1 Shared byte and age formatting** `[activity: utility]` `[parallel: true]`
 
   1. Prime: ADR-6; existing `formatBytes` and its three test call sites `[ref: SDD/Architecture Decisions; ADR-6]`
   2. Test: `formatBytes` keeps B/KB/MB output for existing cases and adds GB from 1 GiB ("4.2 GB"); `formatAge` gives "just now" (< 1 min), "5 minutes ago", "1 hour ago", "3 hours ago", "2 days ago"; move the `formatBytes` tests from `file-history-modal.test.ts` to `tests/util/format.test.ts`.
