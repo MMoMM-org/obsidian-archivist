@@ -5,9 +5,9 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-15 |
-| **Current Phase** | SDD |
-| **Decomposition tier** | {{DECOMPOSITION_TIER}} |
-| **Model tier** | {{MODEL_TIER}} |
+| **Current Phase** | PLAN |
+| **Decomposition tier** | Incremental |
+| **Model tier** | hard |
 | **Last Updated** | 2026-12-15 |
 
 ## Documents
@@ -15,8 +15,8 @@
 | Document | Status | Notes |
 |----------|--------|-------|
 | requirements.md | completed | 5 features (3 Must, 2 Should), 29 acceptance criteria |
-| solution.md | in_progress | |
-| plan/ | pending | |
+| solution.md | completed | 6 ADRs confirmed 2026-12-15 |
+| plan/ | in_progress | |
 
 **Status values**: `pending` | `in_progress` | `completed` | `skipped`
 
@@ -35,6 +35,9 @@
 | 2026-12-15 | Retention estimate = steady-state projection (heuristic estimator with a real profile) | What spec 001 intended ("Based on last 7-day edit rate"); reacts live to setting changes. Current keep-set (real planner) not shown. |
 | 2026-12-15 | Storage warning in Settings only; ribbon tooltip and 100 % pause → #204 | Limits stay "informational only" as documented; pause changes backup behaviour. |
 | 2026-12-15 | PRD approved, continue to SDD | Estimate shown from ≥ 1 day of history; quality KPI: estimate within factor 2 of measured usage after 30 days. |
+| 2026-12-15 | SDD approved: ADR-1..6 confirmed | ADR-1 one listing for usage + history; ADR-2 content-addressed storage model (old estimator charged the full vault per FULL); ADR-3 SettingsLiveValues owns state, StorageProbe stateless; ADR-4 tri-state usage; ADR-5 triggers outside JobQueue; ADR-6 always-present rows, shared formatBytes. |
+| 2026-12-15 | Decomposition tier: Incremental | Classifier recommended Incremental (3 new components: SettingsLiveValues, historyProfile, util/format; 3 Must-Have features; 29 ACs). Accepted. |
+| 2026-12-15 | Model tier: hard | Classifier recommended hard (novel_pattern=true — generation counter; high_risks=1; adr_count=6). Accepted. |
 
 ## Context
 
