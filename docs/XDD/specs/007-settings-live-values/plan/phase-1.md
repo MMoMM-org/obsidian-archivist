@@ -1,6 +1,6 @@
 ---
 title: "Phase 1: Measurement and derivation"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 1
 ---
@@ -37,7 +37,7 @@ phase: 1
 
 Establishes the measurement and the pure functions that turn a listing into usage, a history profile and an estimate.
 
-- [ ] **T1.0 Live probe: does an identical re-upload move `server_modified`?** `[activity: integration-probe]` `[parallel: true]` `[model: routine]`
+- [x] **T1.0 Live probe: does an identical re-upload move `server_modified`?** `[activity: integration-probe]` `[parallel: true]` `[model: routine]`
 
   1. Prime: ADR-1 trade-off and the gotcha `[ref: SDD/Architecture Decisions; ADR-1]` `[ref: SDD/Implementation Gotchas]`; `tests/live/smoke.test.ts` for the live harness and cleanup pattern.
   2. Test: Add a case to the live suite: upload a small blob, read its `server_modified` from a listing, wait ≥ 2 s, upload the identical bytes to the same path via `uploadBlob`, list again; record both timestamps and the rev. Clean up.
