@@ -283,6 +283,21 @@ describe('SettingsLiveValues — failure backoff', () => {
     expect(v.usage).toMatchObject({ state: 'measured', bytes: 1 * GIB });
   });
 
+  it('keeps returning the old measured value without probing during the backoff', async () => {
+    const { live, clock, probe, autoMeasure } = makeLive();
+    autoMeasure(4.2 * GIB);
+    const good = await live.refresh();
+    clock.advance(16 * MINUTE);
+    probe.failNext(new Error('boom'));
+    await live.refresh();
+    expect(probe.calls).toBe(2);
+    clock.advance(FAILURE_BACKOFF_MS - 1);
+    const v = await live.refresh();
+    expect(probe.calls).toBe(2);
+    expect(v).toEqual(good);
+    expect(v.usage).toMatchObject({ state: 'measured', bytes: 4.2 * GIB, measured_at: START });
+  });
+
   it.each(['backup_succeeded', 'connected'] as const)('invalidate(%s) clears the backoff', async (reason) => {
     const { live, probe, autoMeasure } = makeLive();
     probe.failNext(new Error('boom'));
@@ -308,6 +323,46 @@ describe('SettingsLiveValues — never rejects after the probe', () => {
     expect(live.current()).toEqual(v);
     expect(logger.lastDebug('settings_live_values_failed')).toEqual({ code: 'UNKNOWN' });
   });
+
+  it('resolves with the measured usage when the logger itself throws', async () => {
+    const { live, logger, autoMeasure } = makeLive();
+    logger.debug = () => {
+      throw new Error('logger broken');
+    };
+    autoMeasure(1 * GIB);
+    const v = await live.refresh();
+    expect(v.usage).toMatchObject({ state: 'measured', bytes: 1 * GIB });
+    expect(v.profile).toBeNull();
+    expect(live.current()).toEqual(v);
+  });
+
+  it.each(['invalidate', 'dispose'] as const)(
+    'leaves the new generation untouched when getRetention throws after %s',
+    async (action) => {
+      const env = makeLive({
+        getRetention: () => {
+          // The generation moves on while the measurement is still in flight.
+          if (action === 'invalidate') env.live.invalidate('connected');
+          else env.live.dispose();
+          throw new Error('settings broken');
+        },
+      });
+      const { live, probe, logger, autoMeasure } = env;
+      autoMeasure(1 * GIB);
+      const v = await live.refresh();
+      // dispose() freezes the state as it was (usage already recorded); invalidate resets it.
+      const usage = action === 'invalidate' ? { state: 'unmeasured' } : { state: 'measured', bytes: 1 * GIB };
+      expect(v.usage).toMatchObject(usage);
+      expect(v.profile).toBeNull();
+      expect(live.current()).toEqual(v);
+      expect(logger.entries).toEqual([]);
+      if (action === 'invalidate') {
+        // No backoff was recorded for the stale flight: the next refresh probes at once.
+        await live.refresh();
+        expect(probe.calls).toBe(2);
+      }
+    },
+  );
 });
 
 describe('SettingsLiveValues — connection changes', () => {

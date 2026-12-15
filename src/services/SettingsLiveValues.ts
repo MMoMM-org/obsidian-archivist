@@ -7,8 +7,9 @@
 // reused for 15 minutes, a successful backup makes it stale, at most one
 // measurement runs per generation, a failure never replaces a good value,
 // a failure is not retried for FAILURE_BACKOFF_MS (the tab re-renders on
-// every edit) unless an invalidation clears the backoff, and results that finish after a backup, a (re)connect or unload are
-// discarded. `refresh()` never rejects; `current()` does no I/O.
+// every edit) unless an invalidation clears the backoff, and results that
+// finish after a backup, a (re)connect or unload are discarded.
+// `refresh()` never rejects; `current()` does no I/O.
 //
 // Logs are debug-level metadata only (no paths, no hashes); a reused value
 // logs nothing.
