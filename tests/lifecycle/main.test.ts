@@ -451,49 +451,62 @@ describe('ArchivistPlugin lifecycle', () => {
     expect(view?.deps.logger).toBe(logger);
   });
 
-  describe('archivist-oauth callback and the manifest cache (ADR-9)', () => {
+  describe('archivist-oauth callback and the manifest cache (ADR-9, #209)', () => {
     const SECRET_ID = 'archivist-dropbox-tokens';
-    const storedTokens = (email: string) => JSON.stringify({
+    // Every account here shares one email: only the account id tells them apart.
+    const SHARED_EMAIL = 'me@example.com';
+    const storedTokens = (accountId: string | undefined) => JSON.stringify({
       schema_version: 1,
       access_token: 'old-access',
       refresh_token: 'old-refresh',
       access_token_expires_at: '2026-01-01T00:00:00.000Z',
-      dropbox_account_email: email,
+      dropbox_account_email: SHARED_EMAIL,
+      ...(accountId === undefined ? {} : { dropbox_account_id: accountId }),
     });
 
-    async function reauthenticateAs(newEmail: string) {
+    async function reauthenticateAs(newAccountId: string) {
       await plugin.onload();
       const cache = plugin._manifestCache;
       if (cache === null) throw new Error('onload did not wire the manifest cache');
       const clearAll = vi.spyOn(cache, 'clearAll').mockResolvedValue({ failed: 0 });
       vi.spyOn(OAuthConnectFlow.prototype, 'handleCallback').mockImplementation(async () => {
-        // The real callback overwrites the stored tokens with an empty email.
-        app.secretStorage.setSecret(SECRET_ID, storedTokens(''));
-        return { access_token: 'new', refresh_token: 'new-r', access_token_expires_at: '2027-01-01T00:00:00.000Z', dropbox_account_email: '' };
+        // The real callback overwrites the stored tokens before the check runs.
+        app.secretStorage.setSecret(SECRET_ID, storedTokens(newAccountId));
+        return {
+          access_token: 'new',
+          refresh_token: 'new-r',
+          access_token_expires_at: '2027-01-01T00:00:00.000Z',
+          dropbox_account_email: '',
+          dropbox_account_id: newAccountId,
+        };
       });
-      vi.spyOn(OAuthConnectFlow.prototype, 'fetchAccountEmail').mockResolvedValue(newEmail);
+      vi.spyOn(OAuthConnectFlow.prototype, 'fetchAccountEmail').mockResolvedValue(SHARED_EMAIL);
       // The open settings tab re-measures after a (re)connect (spec 007); keep Dropbox out of it.
       vi.spyOn(StorageProbe.prototype, 'measure').mockRejectedValue(new Error('offline'));
       await plugin._protocolHandlers.get('archivist-oauth')?.({ action: 'archivist-oauth', code: 'c', state: 's' });
       return clearAll;
     }
 
-    beforeEach(() => {
-      app.secretStorage.setSecret(SECRET_ID, storedTokens('old@example.com'));
-    });
-
     afterEach(() => {
       vi.restoreAllMocks();
     });
 
-    it('clears the cache when the new tokens belong to a different account', async () => {
-      const clearAll = await reauthenticateAs('new@example.com');
+    it('clears the cache for a different account with the same email', async () => {
+      app.secretStorage.setSecret(SECRET_ID, storedTokens('dbid:old'));
+      const clearAll = await reauthenticateAs('dbid:new');
       expect(clearAll).toHaveBeenCalledOnce();
     });
 
     it('keeps the cache when the same account re-authenticates', async () => {
-      const clearAll = await reauthenticateAs('OLD@example.com');
+      app.secretStorage.setSecret(SECRET_ID, storedTokens('dbid:old'));
+      const clearAll = await reauthenticateAs('dbid:old');
       expect(clearAll).not.toHaveBeenCalled();
+    });
+
+    it('clears the cache when the stored tokens predate account ids', async () => {
+      app.secretStorage.setSecret(SECRET_ID, storedTokens(undefined));
+      const clearAll = await reauthenticateAs('dbid:old');
+      expect(clearAll).toHaveBeenCalledOnce();
     });
   });
 

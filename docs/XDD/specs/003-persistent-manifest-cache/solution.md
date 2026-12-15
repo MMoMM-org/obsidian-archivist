@@ -1009,7 +1009,7 @@ stateDiagram-v2
 
 - [x] ADR-9 **Disconnect clears the local cache:** the Dropbox disconnect flow calls `clearAll()`; the clear button is always visible (PRD F6.1).
   - Rationale: a user who disconnects to revoke access should not keep deleted-note names on disk.
-  - Re-authentication with a different Dropbox account also clears the cache (added at phase 3 validation). Both emails must be known; if the new account email cannot be fetched the cache is kept, and the stored email stays empty, so a later switch is not detected until a disconnect or manual clear.
+  - Re-authentication with a different Dropbox account also clears the cache (added at phase 3 validation). Superseded by #209: the check compares Dropbox `account_id` (kept from the token response as `dropbox_account_id`), not the email, since one email can belong to several accounts. Only two known, equal ids keep the cache; an unknown id on either side (tokens saved before #209, a response without `account_id`) clears it.
   - Trade-offs: reconnecting re-downloads manifests once.
   - User confirmed: 2026-11-29
 

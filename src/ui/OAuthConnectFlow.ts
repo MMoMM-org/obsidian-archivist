@@ -64,6 +64,8 @@ export interface ExchangedTokens {
   access_token_expires_at: string;
   /** Populated in Phase 7 via /2/users/get_current_account; empty for now. */
   dropbox_account_email: string;
+  /** The token response's `account_id`, when Dropbox sent one (#209). */
+  dropbox_account_id?: string;
 }
 
 /**
@@ -253,6 +255,7 @@ export class OAuthConnectFlow {
       // call reduces surface area.
       dropbox_account_email: '',
     };
+    if (tokenResponse.account_id) tokens.dropbox_account_id = tokenResponse.account_id;
 
     await this.tokenStore.save(tokens);
     this.logger.info('oauth_callback_ok');
@@ -444,7 +447,13 @@ export class OAuthConnectFlow {
         false,
       );
     }
-    return { access_token: access, refresh_token: refresh, expires_in: expiresIn };
+    const accountId = extractString(parsed, 'account_id');
+    return {
+      access_token: access,
+      refresh_token: refresh,
+      expires_in: expiresIn,
+      ...(accountId ? { account_id: accountId } : {}),
+    };
   }
 }
 
@@ -456,6 +465,8 @@ interface TokenExchangeBody {
   access_token: string;
   refresh_token: string;
   expires_in: number;
+  /** The linked account's unique id; identifies the account, the email does not (#209). */
+  account_id?: string;
 }
 
 // ---------------------------------------------------------------------------

@@ -125,23 +125,28 @@ export async function clearCacheWithNotice(cache: CacheClearer, notify: NotifyUs
   notify(partialClearNotice(failed) ?? S.MANIFEST_CACHE_CLEARED);
 }
 
-/** The Dropbox account before and after a re-authentication; null or '' when unknown. */
+/**
+ * The Dropbox `account_id` before and after a re-authentication; undefined or
+ * '' when unknown. Never the email: one email can belong to several accounts
+ * (#209).
+ */
 export interface AccountSwitch {
-  previousEmail: string | null | undefined;
-  nextEmail: string | null | undefined;
+  previousAccountId: string | undefined;
+  nextAccountId: string | undefined;
 }
 
-function isDifferentAccount({ previousEmail, nextEmail }: AccountSwitch): boolean {
-  if (!previousEmail || !nextEmail) return false;
-  return previousEmail.toLowerCase() !== nextEmail.toLowerCase();
+/** Only two known, equal ids prove the same account; anything else may be a switch. */
+function isSameAccount({ previousAccountId, nextAccountId }: AccountSwitch): boolean {
+  return !!previousAccountId && previousAccountId === nextAccountId;
 }
 
 /**
  * Re-authentication (ADR-9, phase 3 validation): the old account's manifests
  * hold its deleted-note names, so a switch to a different account clears the
- * cache. The same account, or an unknown email on either side, keeps it. Never
- * throws, so it cannot break the OAuth completion; a failure is logged by code
- * only (never the email). Resolves true when a clear ran.
+ * cache. Only a confirmed same account keeps it; an unknown id on either side
+ * (first connect, tokens saved before #209) clears it, which costs one rebuild.
+ * Never throws, so it cannot break the OAuth completion; a failure is logged
+ * by code only (never the account id). Resolves true when a clear ran.
  */
 export async function clearCacheOnAccountChange(
   accounts: AccountSwitch,
@@ -149,7 +154,7 @@ export async function clearCacheOnAccountChange(
   notify: NotifyUser,
   logger: Pick<Logger, 'debug'>,
 ): Promise<boolean> {
-  if (!isDifferentAccount(accounts)) return false;
+  if (isSameAccount(accounts)) return false;
   try {
     const partial = partialClearNotice((await cache.clearAll()).failed);
     if (partial !== null) notify(partial);

@@ -242,7 +242,9 @@ folder that already has backups live in
    opens to Dropbox's authorization page — log in with the *other*
    account.
 3. Once you're returned to Obsidian, the **Connected as &lt;email&gt;**
-   line under the Dropbox section confirms the new account.
+   line under the Dropbox section confirms the new account. If both
+   accounts use the same email address, the line looks the same;
+   Archivist still tells them apart by their Dropbox account id.
 
 The previous account's `Apps/Archivist/<vault-prefix>/` folder stays
 where it is — Archivist's disconnect does not touch remote data. If

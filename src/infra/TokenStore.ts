@@ -27,6 +27,12 @@ export interface Tokens {
   access_token_expires_at: string;
   /** Display-only — the Dropbox account the tokens are bound to. */
   dropbox_account_email: string;
+  /**
+   * Dropbox `account_id` from the token exchange: the account's unique
+   * identifier (one email can belong to several accounts, #209). Absent in
+   * tokens saved before it was kept.
+   */
+  dropbox_account_id?: string;
 }
 
 /** Stable secret id under which the JSON-encoded `Tokens` blob is stored. */
@@ -76,6 +82,7 @@ export class TokenStore {
       refresh_token: tokens.refresh_token,
       access_token_expires_at: tokens.access_token_expires_at,
       dropbox_account_email: tokens.dropbox_account_email,
+      dropbox_account_id: tokens.dropbox_account_id,
     });
     this.plugin.app.secretStorage.setSecret(SECRET_ID, payload);
   }
@@ -115,10 +122,12 @@ function toTokens(raw: unknown): Tokens | null {
   ) {
     return null;
   }
-  return {
+  const tokens: Tokens = {
     access_token: r.access_token,
     refresh_token: r.refresh_token,
     access_token_expires_at: r.access_token_expires_at,
     dropbox_account_email: r.dropbox_account_email,
   };
+  if (typeof r.dropbox_account_id === 'string') tokens.dropbox_account_id = r.dropbox_account_id;
+  return tokens;
 }

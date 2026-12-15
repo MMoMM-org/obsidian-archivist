@@ -238,7 +238,7 @@ export default class ArchivistPlugin extends Plugin {
       try {
         // Read before handleCallback overwrites it: an account switch clears
         // the manifest cache below (ADR-9).
-        const previousEmail = (await tokenStore.load())?.dropbox_account_email;
+        const previousAccountId = (await tokenStore.load())?.dropbox_account_id;
         const tokens = await this.oauthFlow!.handleCallback(
           params as unknown as OAuthCallbackParams,
         );
@@ -251,7 +251,7 @@ export default class ArchivistPlugin extends Plugin {
         }
         if (this._manifestCache) {
           await clearCacheOnAccountChange(
-            { previousEmail, nextEmail: email },
+            { previousAccountId, nextAccountId: tokens.dropbox_account_id },
             this._manifestCache,
             (message) => { new Notice(`${NOTICE_PREFIX}${message}`); },
             this.logger,
