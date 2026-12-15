@@ -44,7 +44,7 @@ Makes the settings tab carry live values and render the usage row, the warning a
   4. Validate: All settings tests pass; lint clean; types check.
   5. Success: Live values reach the renderers without I/O on the render path `[ref: SDD/Quality Requirements]`
 
-- [ ] **T3.2 Retention section: usage row, warning, estimate** `[activity: frontend-ui]`
+- [x] **T3.2 Retention section: usage row, warning, estimate** `[activity: frontend-ui]`
 
   1. Prime: row texts and layout `[ref: SDD/User Interface & UX]`; spec 002 banner EARS (`docs/XDD/specs/002-declarative-settings/solution.md:784`)
   2. Test (update `tests/ui/settings-retention.test.ts`, `settings-tab.integration.test.ts` labels):
