@@ -92,3 +92,4 @@ jobs:
                       build/main.js
                       build/styles.css
                       build/manifest.json
+                      scripts/restore.mjs
