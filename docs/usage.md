@@ -95,16 +95,18 @@ rename happened.
 
 ### Where to get the script
 
-Three places, pick whichever is easiest:
+Two places, pick whichever is easiest:
 
-1. **From the GitHub release** — every release at
+1. **From the GitHub release** — every release after 0.17.0 at
    <https://github.com/MMoMM-org/obsidian-archivist/releases> includes
    `restore.mjs` as a release asset. Download it directly.
-2. **From your existing plugin install** — the script is bundled in
-   `<vault>/.obsidian/plugins/archivist/scripts/restore.mjs`.
-3. **From the source repo** —
+2. **From the source repo** —
    <https://github.com/MMoMM-org/obsidian-archivist/blob/main/scripts/restore.mjs>.
    It's a single file, copy-and-paste works.
+
+The script is **not** in your plugin folder: Obsidian installs only
+`main.js`, `manifest.json` and `styles.css`. Download it before you need
+it — see the tips at the end of this page.
 
 ### What you need on disk
 
@@ -218,8 +220,8 @@ affected.
   consistent — the snapshot is recoverable.
 - **Keep one copy of `restore.mjs` somewhere outside the vault.** A USB
   stick, a different machine, an email to yourself. If your vault is
-  the thing you're trying to recover, the script that's bundled
-  *inside* it doesn't help you.
+  the thing you're trying to recover, a copy stored *inside* it
+  doesn't help you.
 
 ## Related docs
 

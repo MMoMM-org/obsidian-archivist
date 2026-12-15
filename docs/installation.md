@@ -47,8 +47,9 @@ The release artifacts ship with attested provenance — verify with
 `gh attestation verify <file> --owner MMoMM-org` if you want to confirm the
 bytes came from the GitHub Actions release workflow.
 
-Each release also bundles `restore.mjs` — the standalone Restore CLI. The
-plugin doesn't need it at runtime, but you'll want it on hand if you ever
+Each release after 0.17.0 also ships `restore.mjs` as a release asset — the
+standalone Restore CLI. Obsidian does not install it into the plugin folder,
+and the plugin doesn't need it at runtime, but you'll want it on hand if you ever
 need to recover data without Obsidian. Keep it somewhere stable (next to
 your other recovery tools); see [docs/usage.md](usage.md) for the CLI
 walkthrough.
