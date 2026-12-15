@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: Settings tab and Retention rows"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 3
 ---
@@ -58,6 +58,6 @@ Makes the settings tab carry live values and render the usage row, the warning a
   4. Validate: Unit + integration settings tests pass; lint clean (obsidianmd sentence-case rule); types check.
   5. Success: Retention section matches the SDD UI table in every state `[ref: SDD/User Interface & UX]`; editing shows no delay (pure, sync recompute) `[ref: PRD/AC-F3.7]`
 
-- [ ] **T3.3 Phase Validation** `[activity: validate]`
+- [x] **T3.3 Phase Validation** `[activity: validate]`
 
   - Run all settings tests, `npm run lint`, `npx tsc --noEmit -p .`, `npm test`. Check every SDD "Usage row" and "Storage warning" EARS criterion against a test.
