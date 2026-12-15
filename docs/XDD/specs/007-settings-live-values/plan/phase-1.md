@@ -53,7 +53,7 @@ Establishes the measurement and the pure functions that turn a listing into usag
   4. Validate: Unit tests pass; lint clean; types check; no other `formatBytes` definition remains (`rg`).
   5. Success: Usage text can show GB and a measurement age `[ref: PRD/AC-F1.1]` `[ref: PRD/AC-F1.2]`
 
-- [ ] **T1.2 Stateless `StorageProbe.measure()` with listing summary** `[activity: backend-domain]` `[parallel: true]`
+- [x] **T1.2 Stateless `StorageProbe.measure()` with listing summary** `[activity: backend-domain]` `[parallel: true]`
 
   1. Prime: SDD StorageProbe surface, `StorageListingSummary`, summarize algorithm `[ref: SDD/Internal API Changes]` `[ref: SDD/Complex Logic]`
   2. Test (rewrite `tests/services/storage-probe.test.ts` against a fake `listFolderMeasured`, using realistic `path_display` values with a leading `/` and mixed case, e.g. `/My-Vault/snapshots/…`): sums file sizes under the vault root only and counts files; ignores folders/deleted; counts `requests`; `snapshots/<id>.json` with a valid id → snapshot fact with type, `created_ms` from the id, `manifest_bytes`, `committed_ms`; non-matching names under `snapshots/` and non-64-hex names under `content/` skipped and counted in `skipped_entries`; 64-hex `content/` files → blob uploads; files at the vault root → `root_bytes`; missing size or unparseable `server_modified` → skipped and counted; `server_modified` later than `measured_at` clamped; `PATH_NOT_FOUND` → empty summary (0 B, 0 files) — the "not backed up yet" case; any other Dropbox error propagates (failure case); a 15 000-entry listing is summarized correctly (no timing assertion — performance checks never gate the suite); `percentOfCap` returns the percentage and `null` when cap or warn % is 0.
