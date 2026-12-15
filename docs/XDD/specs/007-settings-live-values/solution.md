@@ -766,7 +766,7 @@ Not applicable — single in-process component.
 
 - [x] ADR-1 One listing for usage and history: the recursive `list_folder` that measures usage also yields snapshot times/types, manifest sizes and blob upload times; the vault size comes from the local index.
   - Rationale: no extra request and no ~3 MB snapshot-index download when settings open; the listing is needed for usage anyway.
-  - Trade-offs: churn is inferred from blob upload times. Until 0.17 every FULL re-uploaded all content, so for up to 7 days after updating from an older version a FULL inside the window inflates churn (estimate too high). Whether a re-upload of identical content moves `server_modified` is unverified — see Gotchas.
+  - Trade-offs: churn is inferred from blob upload times. Until 0.17 every FULL re-uploaded all content, so for up to 7 days after updating from an older version a FULL inside the window inflates churn (estimate too high). Whether a re-upload of identical content moves `server_modified` is unverified — see Gotchas (probe added in `tests/live/smoke.test.ts`).
   - User confirmed: 2026-12-15
 
 - [x] ADR-2 Storage model for content-addressed storage: bytes = vault once + churn/day × (never-prune days + daily days + 12 × monthly years × `MONTHLY_PIN_DAYS`) + FULL manifests + INC manifests; count ≥ `always_keep_n`; count model otherwise unchanged.
@@ -848,7 +848,7 @@ Not applicable — single in-process component.
 
 ### Implementation Gotchas
 
-- **Probe before trusting ADR-1's churn signal:** verify on a live/test vault whether re-uploading identical content to the same path changes `server_modified` (Dropbox may return the existing revision). If it does not, pre-0.17 FULLs do not inflate churn at all — either way record the finding in this SDD.
+- **Probe before trusting ADR-1's churn signal:** verify on a live/test vault whether re-uploading identical content to the same path changes `server_modified` (Dropbox may return the existing revision). If it does not, pre-0.17 FULLs do not inflate churn at all — either way record the finding in this SDD. **Finding: unverified** — probe added in `tests/live/smoke.test.ts` (`probe: identical re-upload …`), runs with the `live-test` PR label; read the `[reupload-probe]` line in the step log and replace this note with the result.
 - **Snapshot id timezone:** use `epochMsFromSnapshotId` (util/time.ts), not a hand parse; ids are minute-precision.
 - **Path matching:** compare against the lower-cased vault prefix; `normalizeEntry` output decides which path field to use.
 - **Header-triggered fetch runs on every render;** `refresh` must return synchronously-resolved promises when fresh, or every keystroke-triggered `update()` would start work.
