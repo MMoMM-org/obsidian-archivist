@@ -436,6 +436,19 @@ export const S = {
     'No new files will be uploaded until you raise the cap or confirm "continue anyway" in settings.',
   STORAGE_LIMIT_CONTINUE_ANYWAY: 'Continue anyway',
 
+  // ─── Retention section live rows (spec 007, SDD User Interface & UX) ──
+  // Never "0" for an unknown value: without a measurement the row says so.
+  SETTINGS_STORAGE_USAGE_DISCONNECTED: 'Storage in use: available after you connect Dropbox.',
+  SETTINGS_STORAGE_USAGE_UNMEASURED: 'Storage in use: not measured yet.',
+  SETTINGS_STORAGE_USAGE_OF_CAP: (used: string, capGb: number, pct: number, age: string): string =>
+    `Storage in use: ${used} of ${capGb} GB (${pct} %), measured ${age}.`,
+  SETTINGS_STORAGE_USAGE_NO_CAP: (used: string, age: string): string =>
+    `Storage in use: ${used}, measured ${age}.`,
+  SETTINGS_RETENTION_ESTIMATE: (snapshots: number, gb: number, historyDays: number): string =>
+    `Estimate: about ${snapshots} snapshots kept, about ${gb} GB. ` +
+    `Based on this vault's size and its backups over the last ${historyDays === 1 ? 'day' : `${historyDays} days`}.`,
+  SETTINGS_RETENTION_ESTIMATE_NO_HISTORY: 'Estimate: not enough backup history yet.',
+
   // ─── Predecessor-plugin notice (F8) ──────────────────────────────
   PREDECESSOR_NOTICE:
     'Aut-O-Backups is also enabled. Disable it to avoid backing up your vault twice — both plugins back up to Dropbox in their own folder, so running both wastes CPU and bandwidth.',
@@ -491,7 +504,6 @@ export const S = {
   SETTINGS_TOAST_ON_ERROR: 'Show toast on error',
   SETTINGS_PREFLIGHT_NOTICE: 'Show pre-flight notice before full backups',
   SETTINGS_RECONCILE_SCAN: 'Enable reconcile scan on startup',
-  SETTINGS_STORAGE_ESTIMATE: (bytes: number): string => `Estimated storage in use: ${bytes} bytes`,
 
   // ─── Settings search synonyms (spec 002, PRD F8) ─────────────────
   // Extra terms Obsidian's settings search matches besides a row's name and

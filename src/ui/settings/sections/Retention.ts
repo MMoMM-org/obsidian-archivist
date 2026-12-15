@@ -1,39 +1,46 @@
-// Retention section (T7.8 — PRD F2 / S3 / SDD storage_warn).
+// Retention section (T7.8 — PRD F2 / S3 / SDD storage_warn; spec 007).
 //
-// Four tier inputs + recent_hours sub-control, storage hard-limit, warn-%,
-// and a live-recomputing estimate row.
+// Safety floor, four tier inputs, storage cap and warn %, then two read-only
+// rows fed by the session's live values (ctx.liveValues, spec 007):
+//   - storage in use, directly after the warn % input: disconnected / not
+//     measured yet / measured size with cap, percent and age;
+//   - the retention estimate, last: estimateRetention(profile, settings), or
+//     "not enough backup history yet" without a profile.
+// Both rows render in every state: static row keys are positional
+// (`static:<group>:<n>`), so their number and order must not depend on state.
 //
-// Storage warning: if the measured usage (ctx.liveValues) >= warn_percent *
-// hard_limit_gb * GB, a warning banner is prepended (shown above the section);
-// unknown usage never warns.
+// Storage warning: a section banner when the *measured* usage reaches warn %
+// of the cap (percentOfCap; none for cap 0 or warn % 0). Unknown usage never
+// warns. Everything here is synchronous and reads the stored snapshot, so a
+// cap, warn %, tier or cadence edit re-evaluates on the next render without a
+// request.
 // Clicking "storage" from a top-tab banner also drops the user here.
 
 import type { SectionHost } from '../SectionHost';
-import type { SettingsContext } from '../context';
+import type { SettingsContext, UsageReading } from '../context';
 import { S } from '../../strings';
 import type { PluginSettings, RetentionSettings } from '../../../model/Settings';
+import { percentOfCap } from '../../../services/StorageProbe';
+import { formatAge, formatBytes } from '../../../util/format';
 
 const GB = 1024 * 1024 * 1024;
 
 export function renderRetention(host: SectionHost, ctx: SettingsContext): void {
   host.heading(S.SETTINGS_SECTION_RETENTION);
 
-  // Render-time snapshot: initial `value`s and the banner only. onChange
+  // Render-time snapshot: initial `value`s, the banner and the live rows. onChange
   // handlers read ctx.getSettings() fresh — updateSettings replaces the whole
   // group, so merging into this snapshot would revert earlier edits (#110).
   const settings = ctx.getSettings();
   const r = settings.retention;
 
   // ---- Storage warning banner (section-level) -----------------------------
-  const usage = ctx.liveValues.usage;
-  const usedBytes = usage.state === 'measured' ? usage.bytes : null;
-  const warnThresholdBytes = (r.storage_warn_at_percent / 100) * r.storage_hard_limit_gb * GB;
-  if (usedBytes !== null && usedBytes >= warnThresholdBytes && warnThresholdBytes > 0) {
-    const pct = Math.round((usedBytes / (r.storage_hard_limit_gb * GB)) * 100);
+  const warnPct = storageWarnPercent(ctx.liveValues.usage, r);
+  if (warnPct !== null) {
     host.field({
       kind: 'banner',
       code: 'STORAGE',
-      message: S.STORAGE_LIMIT_WARN(pct),
+      message: S.STORAGE_LIMIT_WARN(warnPct),
       severity: 'warn',
     });
   }
@@ -136,16 +143,39 @@ export function renderRetention(host: SectionHost, ctx: SettingsContext): void {
     },
   });
 
-  // ---- Live estimate row --------------------------------------------------
+  // ---- Live rows ----------------------------------------------------------
   // Always present, so the static row keys stay stable across states.
+  host.field({ kind: 'static', text: usageText(ctx, r) });
   host.field({ kind: 'static', text: estimateText(ctx, settings) });
+}
+
+/** Rounded percent of the cap when measured usage reaches the warn threshold; otherwise null. */
+function storageWarnPercent(usage: UsageReading, r: RetentionSettings): number | null {
+  if (usage.state !== 'measured') return null;
+  const pct = percentOfCap(usage.bytes, r);
+  if (pct === null || pct < r.storage_warn_at_percent) return null;
+  return Math.round(pct);
+}
+
+function usageText(ctx: SettingsContext, r: RetentionSettings): string {
+  const { usage } = ctx.liveValues;
+  if (usage.state === 'disconnected') return S.SETTINGS_STORAGE_USAGE_DISCONNECTED;
+  if (usage.state === 'unmeasured') return S.SETTINGS_STORAGE_USAGE_UNMEASURED;
+  const now = ctx.now ? ctx.now() : Date.now();
+  const used = formatBytes(usage.bytes);
+  const age = formatAge(now - usage.measured_at);
+  const cap = r.storage_hard_limit_gb;
+  if (cap === 0) return S.SETTINGS_STORAGE_USAGE_NO_CAP(used, age);
+  const pct = Math.round((usage.bytes / (cap * GB)) * 100);
+  return S.SETTINGS_STORAGE_USAGE_OF_CAP(used, cap, pct, age);
 }
 
 function estimateText(ctx: SettingsContext, settings: PluginSettings): string {
   const { profile } = ctx.liveValues;
-  if (!profile) return 'Estimate: not enough backup history yet.';
+  if (!profile) return S.SETTINGS_RETENTION_ESTIMATE_NO_HISTORY;
   const est = ctx.estimateRetention(profile, settings);
-  return `Estimate: ~${est.snapshots} snapshots kept, ~${est.gb} GB. Based on last 7-day edit rate.`;
+  const historyDays = Math.max(1, Math.round(profile.history_days));
+  return S.SETTINGS_RETENTION_ESTIMATE(est.snapshots, est.gb, historyDays);
 }
 
 function mergeRetention(

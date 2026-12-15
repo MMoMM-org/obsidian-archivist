@@ -94,6 +94,8 @@ export interface SettingsContext {
   dropbox: DropboxSurface;
   oauth: OAuthSurface;
   estimateRetention: (profile: RetentionProfile, settings: PluginSettings) => RetentionEstimate;
+  /** Injectable clock for measurement ages — returns epoch ms. Defaults to Date.now() when omitted. */
+  now?: () => number;
   /** Clears the local manifest copies and shows the outcome notice (spec 003, PRD F6). */
   manifestCache: ManifestCacheSurface;
   /** Opens a confirmation dialog; resolves with the user's choice. */

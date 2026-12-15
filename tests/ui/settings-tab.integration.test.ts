@@ -445,9 +445,10 @@ describe('ArchivistSettingTab from a 0.11.x data.json — structure', () => {
     const retentionStatics = itemsOf(groupByHeading(h.tab, S.SETTINGS_SECTION_RETENTION)).filter((d) =>
       d.name.startsWith('static:'),
     );
-    expect(retentionStatics).toHaveLength(1);
-    expect(renderedStaticText(retentionStatics[0])).toContain('Estimate: ~123 snapshots kept, ~4.5 GB');
-    expect(retentionStatics[0].searchable).toBe(false);
+    expect(retentionStatics.map((d) => d.name)).toEqual(['static:Retention:0', 'static:Retention:1']);
+    expect(renderedStaticText(retentionStatics[0])).toMatch(/^Storage in use: 50\.0 GB of 50 GB \(100 %\), measured /);
+    expect(renderedStaticText(retentionStatics[1])).toContain('Estimate: about 123 snapshots kept, about 4.5 GB.');
+    for (const row of retentionStatics) expect(row.searchable).toBe(false);
   });
 
   it('keeps the cache-clear, Account and documentation-link rows as the only searchable non-input rows', async () => {
@@ -498,6 +499,34 @@ describe('ArchivistSettingTab from a 0.11.x data.json — structure', () => {
   it('omits the STORAGE banner with usage just below the stored threshold', async () => {
     const h = await bootFromFixture({ usedBytes: 45 * GB - 1 });
     expect(allRows(h.tab).map((d) => d.name)).not.toContain('banner:STORAGE');
+  });
+
+  it('drops the STORAGE banner on the next build after the cap is raised, without a live fetch', async () => {
+    const h = await bootFromFixture({ usedBytes: 45 * GB });
+    const fetch = vi.spyOn(h.ctx.live, 'fetch');
+    expect(allRows(h.tab).map((d) => d.name)).toContain('banner:STORAGE');
+
+    await h.tab.setControlValue('retention.storage_hard_limit_gb', 75);
+
+    expect(allRows(h.tab).map((d) => d.name)).not.toContain('banner:STORAGE');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['retention.daily_days', 60],
+    ['schedule.full_cadence', 'monthly'],
+  ])('re-estimates retention on the next build after %s changes, without a live fetch', async (key, value) => {
+    const h = await bootFromFixture();
+    const fetch = vi.spyOn(h.ctx.live, 'fetch');
+    const estimate = vi.spyOn(h.ctx, 'estimateRetention');
+    h.tab.getSettingDefinitions();
+
+    await h.tab.setControlValue(key, value);
+    h.tab.getSettingDefinitions();
+
+    const lastSettings = estimate.mock.calls.at(-1)?.[1];
+    expect(at(lastSettings, key)).toEqual(value);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
