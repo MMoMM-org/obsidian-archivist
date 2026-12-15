@@ -69,7 +69,7 @@ Establishes the measurement and the pure functions that turn a listing into usag
   4. Validate: Unit tests pass; lint clean; types check (temporary type errors in `main.ts`'s stub profile are fixed by returning the new shape until Phase 4).
   5. Success: A profile exists only with ≥ 1 day of history and a local index `[ref: PRD/AC-F3.1]` `[ref: PRD/AC-F3.5]`
 
-- [ ] **T1.4 Estimator storage model and floor** `[activity: backend-domain]`
+- [x] **T1.4 Estimator storage model and floor** `[activity: backend-domain]`
 
   1. Prime: ADR-2, walkthrough and variants `[ref: SDD/Architecture Decisions; ADR-2]` `[ref: SDD/Implementation Examples]`
   2. Test (update `tests/services/retention/estimator.test.ts`): walkthrough → 529 snapshots, ≈ 3 178 MiB incl. `fixed_bytes` (≈ 3.1 GB); larger `daily_days` / `never_prune_window_days` / `monthly_years` / `recent_hours` never lower count or bytes; `always_keep_n` 600 → count 600; vault bytes counted once regardless of `full_cadence`; pure.

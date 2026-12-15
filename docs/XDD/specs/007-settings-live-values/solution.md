@@ -376,7 +376,7 @@ ENTITY: StorageListingSummary (NEW, StorageProbe.ts)
     requests: number             # list pages of the successful attempt
     duration_ms: number
     measured_at: number          # epoch ms
-    skipped_entries: number      # files without a usable size / server_modified, or non-blob names under content/
+    skipped_entries: number      # files without a usable size / server_modified, non-matching names under snapshots/, or non-blob names under content/
     root_bytes: number           # Σ size of files outside snapshots/ and content/ (HEAD, snapshot_index, vault_meta, …)
     snapshots: Array<{ id: string, type: 'full'|'inc', created_ms: number, manifest_bytes: number, committed_ms: number }>
                                  # entries under snapshots/ whose name matches SNAPSHOT_ID_RE + '.json';
@@ -469,7 +469,8 @@ const retainedChangeDays = r.never_prune_window_days + r.daily_days + 12 * r.mon
 const bytes =
   p.vault_bytes                                   // current content, stored once (content-addressed)
   + p.churn_bytes_per_day * retainedChangeDays    // older versions kept alive by retained snapshots
-  + fullCount * p.full_manifest_bytes             // FULL manifests list every file
+  + fullCount * Math.max(p.full_manifest_bytes, p.inc_manifest_bytes)   // FULL manifests list every file;
+                                                  // max() keeps bytes monotonic when the always_keep_n floor binds
   + (snapshots - fullCount) * p.inc_manifest_bytes
   + p.fixed_bytes;                                 // snapshot index, HEAD, vault meta (measured)
 ```
