@@ -15,8 +15,11 @@ updates:
     labels:
       - dependencies
       - npm
+    # `include: scope` appends (deps)/(deps-dev) itself — the prefix must not
+    # carry a scope, or titles become `chore(deps)(deps-dev): …` and fail the
+    # Conventional Commit PR-title check.
     commit-message:
-      prefix: chore(deps)
+      prefix: chore
       include: scope
     # Group patch + dev-only minor updates; require review for security-sensitive runtime deps.
     groups:
@@ -46,5 +49,11 @@ updates:
       - dependencies
       - github-actions
     commit-message:
-      prefix: chore(actions)
+      prefix: ci
       include: scope
+    # All codeql-action steps (init, analyze, …) must run the same version, or
+    # CodeQL aborts — bump them together in one pull request.
+    groups:
+      codeql:
+        patterns:
+          - "github/codeql-action*"
