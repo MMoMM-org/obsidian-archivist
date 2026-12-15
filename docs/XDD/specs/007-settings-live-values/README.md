@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-15 |
-| **Current Phase** | PLAN |
+| **Current Phase** | Ready |
 | **Decomposition tier** | Incremental |
 | **Model tier** | hard |
 | **Last Updated** | 2026-12-15 |
@@ -39,6 +39,7 @@
 | 2026-12-15 | Decomposition tier: Incremental | Classifier recommended Incremental (3 new components: SettingsLiveValues, historyProfile, util/format; 3 Must-Have features; 29 ACs). Accepted. |
 | 2026-12-15 | Plan written (4 phases) | Measurement + derivation → live values service → settings tab → wiring/docs/E2E. |
 | 2026-12-15 | Spec validation: Critical (2 HIGH, 5 FAIL) → all fixed in the documents | Post-backup re-measure only while the tab is shown; single flight keyed by generation; derived `after_backup` trigger; index loaded after usage, `loadIndex()` null handled; leading `/` in listing paths; PATH_NOT_FOUND → 0 B; `dispose()` on unload; clock clamp + NaN guard; no-FULL fallback; root files and unique-hash vault size in the estimate; PRD: folder change takes effect after restart, warning KPI from `percent_of_cap`, measurable wording. |
+| 2026-12-15 | Spec finalized: Ready (readiness HIGH) | All 29 PRD criteria traced to SDD EARS criteria and plan tasks; 6 ADRs confirmed; validation findings fixed. Open item: T1.0 live probe on `server_modified`. |
 | 2026-12-15 | Model tier: hard | Classifier recommended hard (novel_pattern=true — generation counter; high_risks=1; adr_count=6). Accepted. |
 
 ## Context
