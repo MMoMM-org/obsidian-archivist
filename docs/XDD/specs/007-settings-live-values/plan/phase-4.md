@@ -50,7 +50,7 @@ Connects the service to the plugin lifecycle, aligns the docs, and proves the wh
   4. Validate: `npm test` green; no flakiness over 3 consecutive runs of the file.
   5. Success: The primary and backup-success flows behave as in the SDD sequence diagram `[ref: SDD/Runtime View]`
 
-- [ ] **T4.3 Documentation** `[activity: documentation]` `[parallel: true]`
+- [x] **T4.3 Documentation** `[activity: documentation]` `[parallel: true]`
 
   1. Prime: PRD Feature 4; current doc text (`docs/settings-reference.md` L85-87, L121-126; `docs/configuration.md` L50-51) `[ref: PRD/AC-F4.1]`
   2. Test: Doc review against the PRD criteria (no automated test): every statement about the usage row, the estimate and the limits matches Features 1–3.
