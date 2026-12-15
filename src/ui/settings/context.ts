@@ -29,6 +29,23 @@ export interface ManifestCacheSurface {
   clear(): Promise<void>;
 }
 
+/**
+ * Storage used by this vault's backup folder (spec 007 ADR-4). Never 0 for
+ * "unknown": without a successful measurement the state is `unmeasured`.
+ * Staleness is internal to SettingsLiveValues and not shown.
+ */
+export type UsageReading =
+  | { state: 'disconnected' }
+  | { state: 'unmeasured' }
+  | { state: 'measured'; bytes: number; measured_at: number };
+
+/** Session snapshot the settings rows render from (spec 007). */
+export interface LiveValues {
+  usage: UsageReading;
+  /** `null` without a readable local index or ≥ 1 day of backup history. */
+  profile: RetentionProfile | null;
+}
+
 /** Measured backup history the retention estimate runs on (spec 007; built by historyProfile). */
 export interface RetentionProfile {
   /** Vault content size in bytes, summed over unique hashes in the local index. */
