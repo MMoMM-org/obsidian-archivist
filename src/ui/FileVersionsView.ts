@@ -29,7 +29,8 @@ import {
   type PreviewAdvisoryNoticeCenter,
 } from './PreviewPane';
 import { ConfirmRestoreModal } from './ConfirmRestoreModal';
-import { computeMissingDirs, formatBytes } from './FileHistoryModal';
+import { computeMissingDirs } from './FileHistoryModal';
+import { formatBytes } from '../util/format';
 import { mapRestoreErrorToToast } from './restoreErrorToast';
 import { S } from './strings';
 import { formatSnapshotTimestamp } from './format';

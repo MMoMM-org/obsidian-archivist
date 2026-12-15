@@ -17,7 +17,7 @@ import { Modal, type App } from 'obsidian';
 import { makeContentElHandle, type ModalHandle } from './ConfirmRestoreModal';
 import { captureFocus } from './focus';
 import { S } from './strings';
-import { formatBytes } from './FileHistoryModal';
+import { formatBytes } from '../util/format';
 import type { SnapshotIndexEntry } from '../model/SnapshotIndex';
 import type { BackupProgressSnapshot } from '../services/BackupProgress';
 import type { PluginSettings } from '../model/Settings';
