@@ -11,12 +11,18 @@
 // Flows covered:
 //   - Primary: open → "not measured yet" → the listing lands → usage and
 //     estimate rows show values, while a text input being edited keeps its
-//     Setting and its typed value (PRD AC-F1.5).
+//     Setting (identity) and nothing is written to settings (PRD AC-F1.5).
 //   - Secondary: a committed backup → invalidate('backup_succeeded') →
 //     refresh(); while shown the tab measures again and the row changes,
 //     while hidden nothing is listed (PRD AC-F1.6).
 //   - Usage over the warning threshold shows the STORAGE banner, and the
 //     scheduler and backup path still run and commit (PRD AC-F2.6).
+//
+// The Setting-identity check relies on this file's emulation of Obsidian's
+// keyed render (rowKey + the `mounted` map in renderPass), a stand-in for the
+// real runtime — it proves the tab keeps row keys stable across update(), not
+// Obsidian-level behaviour. The typed text itself is not modelled: the mock
+// text control holds no value, so only identity and "no write" are asserted.
 //
 // The backup-success steps call invalidate() then refresh() in the order
 // main.ts does after a committed backup; the plugin-level wiring of that
@@ -203,8 +209,7 @@ function rowKey(row: SettingDefinition): string {
 
 /**
  * One render pass of Obsidian's keyed runtime over `groups`: a row whose key
- * survives keeps its Setting (and the control's typed value with it); render
- * rows are reconciled on that Setting. Rendering the header row starts the
+ * survives keeps its Setting; render rows are reconciled on that Setting. Rendering the header row starts the
  * tab's async-field fetch, as in Obsidian.
  */
 function renderPass(h: LiveHarness, groups: SettingDefinitionGroup[]): void {
@@ -281,6 +286,11 @@ function measuredLogs(h: LiveHarness): unknown[] {
   return h.logger.debug.mock.calls.filter(([event]) => event === 'storage_measured').map(([, data]) => data);
 }
 
+/** The usage row's text for a measured, just-now value. */
+function usageLine(used: string, percent: number): string {
+  return `Storage in use: ${used} GB of 200 GB (${percent} %), measured just now.`;
+}
+
 const STATS: VaultStats = { vault_bytes: 2 * GB, file_count: 5_000 };
 const ESTIMATE_RE = /^Estimate: about \d+ snapshots kept, about [\d.]+ GB\. Based on this vault's size and its backups over the last 7 days\.$/;
 
@@ -304,7 +314,7 @@ describe('Settings live values end to end — scripted Dropbox listing', () => {
     vi.useRealTimers();
   });
 
-  it('open → "not measured yet" → the listing lands → usage and estimate show values; an input being edited keeps its Setting and value', async () => {
+  it('open → "not measured yet" → the listing lands → usage and estimate show values; an input being edited keeps its Setting and writes nothing', async () => {
     const dropbox = new ScriptedDropbox();
     const h = scriptedTab(dropbox);
     const listing = historyListing(3 * GB);
@@ -316,21 +326,18 @@ describe('Settings live values end to end — scripted Dropbox listing', () => {
 
     // The owner types into the vault-folder input while the listing runs.
     const editedSetting = h.mounted.get(EDITED_KEY);
-    const typed = new WeakMap<Setting, string>();
     if (!editedSetting) throw new Error('vault-folder input is not mounted');
-    typed.set(editedSetting, 'my-vault-ne');
 
     dropbox.answer(listing);
     await settleAndRender(h);
 
     expect(h.tab._updateCalls).toBe(1);
-    expect(usageText(h)).toBe(`Storage in use: 3.0 GB of 200 GB (2 %), measured just now.`);
+    expect(usageText(h)).toBe(usageLine('3.0', 2));
     expect(h.ctx.liveValues.usage).toEqual({ state: 'measured', bytes: totalBytes(listing), measured_at: NOW_MS });
     expect(estimateText(h)).toMatch(ESTIMATE_RE);
     expect(hasStorageBanner(h)).toBe(false);
-    // Keyed re-render: same Setting, typed value intact, nothing was written.
+    // Keyed re-render (harness emulation): same Setting, nothing was written.
     expect(h.mounted.get(EDITED_KEY)).toBe(editedSetting);
-    expect(typed.get(editedSetting)).toBe('my-vault-ne');
     expect(h.tab.getControlValue(EDITED_KEY)).toBe(VAULT_PREFIX);
     // The header render after update() reuses the fresh value: one listing, no update loop.
     expect(dropbox.calls).toHaveLength(1);
@@ -357,10 +364,12 @@ describe('Settings live values end to end — scripted Dropbox listing', () => {
   it('a committed backup with the tab shown measures again (after_backup) and the usage row changes', async () => {
     const dropbox = new ScriptedDropbox();
     const h = scriptedTab(dropbox);
+    const first = historyListing(3 * GB);
+    const second = historyListing(5 * GB);
     open(h);
-    dropbox.answer(historyListing(3 * GB));
+    dropbox.answer(first);
     await settleAndRender(h);
-    expect(usageText(h)).toBe('Storage in use: 3.0 GB of 200 GB (2 %), measured just now.');
+    expect(usageText(h)).toBe(usageLine('3.0', 2));
 
     // main.ts after a committed backup: invalidate, then refresh the tab.
     h.live.invalidate('backup_succeeded');
@@ -368,17 +377,17 @@ describe('Settings live values end to end — scripted Dropbox listing', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(dropbox.calls).toHaveLength(2);
     // Until the new listing lands, the last good value stays.
-    expect(h.ctx.liveValues.usage).toMatchObject({ state: 'measured', bytes: totalBytes(historyListing(3 * GB)) });
+    expect(h.ctx.liveValues.usage).toMatchObject({ state: 'measured', bytes: totalBytes(first) });
 
-    dropbox.answer(historyListing(5 * GB));
+    dropbox.answer(second);
     await refreshed;
     await settleAndRender(h);
 
-    expect(usageText(h)).toBe('Storage in use: 5.0 GB of 200 GB (3 %), measured just now.');
+    expect(usageText(h)).toBe(usageLine('5.0', 3));
     expect(estimateText(h)).toMatch(ESTIMATE_RE);
     expect(measuredLogs(h)).toEqual([
       expect.objectContaining({ trigger: 'settings_opened' }),
-      expect.objectContaining({ trigger: 'after_backup', bytes: totalBytes(historyListing(5 * GB)) }),
+      expect.objectContaining({ trigger: 'after_backup', bytes: totalBytes(second) }),
     ]);
   });
 
@@ -401,7 +410,7 @@ describe('Settings live values end to end — scripted Dropbox listing', () => {
     expect(dropbox.calls).toHaveLength(2);
     dropbox.answer(historyListing(5 * GB));
     await settleAndRender(h);
-    expect(usageText(h)).toBe('Storage in use: 5.0 GB of 200 GB (3 %), measured just now.');
+    expect(usageText(h)).toBe(usageLine('5.0', 3));
   });
 
   it('usage at or above warn % of the cap shows the STORAGE banner once measured', async () => {
@@ -414,7 +423,7 @@ describe('Settings live values end to end — scripted Dropbox listing', () => {
     await settleAndRender(h);
 
     expect(hasStorageBanner(h)).toBe(true);
-    expect(usageText(h)).toBe('Storage in use: 170.0 GB of 200 GB (85 %), measured just now.');
+    expect(usageText(h)).toBe(usageLine('170.0', 85));
   });
 });
 
