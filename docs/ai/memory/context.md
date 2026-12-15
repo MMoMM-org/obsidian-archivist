@@ -2,14 +2,13 @@
 
 <!-- reconciled 2026-11-27 (#68) — replaces the 2026-04-23..28 snapshot -->
 
-## Current state (2026-12-04)
+## Current state (2026-12-15)
 
-- **Spec 005 (`docs/XDD/specs/005-full-blob-reuse/`, #178) Implemented** on `feat/178-full-blob-reuse` (all 4 phases; PR pending): JobQueue, BlobInventory + pre-commit re-check, abortable GC/retention, FULL/INC blob reuse, chain-limit default 150 / settings 1.3, docs + spec 001 ADR-5 correction, `tests/integration/blob-reuse.test.ts`. User to measure the < 5 min Privat-Test KPI after release. Follow-ups: GCService↔BlobInventory import cycle, duplicated closed-queue check, harness copy of main.ts `runQueued` (shared factory), main.ts 1729 / BackupService.ts 1256 lines (#181).
-
-- Latest release **0.15.3**, listed in the official community plugin registry.
-- **Spec 004 (`docs/XDD/specs/004-chain-depth-cap/`) is Ready** on branch `spec/146-chain-depth-cap`: covers #146 (chain-limit FULL, length ≠ damage, listing-based start-up check) and the remaining #141 diagnostics + privacy-safe `backup_failed`. Incremental tier, model tier hard. All 4 phases implemented (2026-12-02), spec Implemented; next: PR for review. Follow-ups: other pre-existing log lines with `err.message` (oauth_callback_failed, gc_sweep_failed, vault_id_adoption_failed, diagnostics_command_failed, vault_meta_corrupt_surfaced); SchedulerFSM.ts (671 LOC) and BackupService.ts (~1150 LOC) over the size guideline.
-- Open issues: #146 + #141 (spec 004), #178 (FULL re-uploaded every blob — fixed by spec 005, in implementation), #177 (dev-only audit findings, wait for upstream). P2: #165, #167. #153 settings icon. Needs the user: #73 (README screenshots). Priority labels: `P0-must` / `P1-should` / `P2-could`.
-- Local `node_modules` refreshed 2026-12-02 via a non-sandboxed `npm ci` (obsidian 1.14.4): `typecheck`, `lint`, `build` pass locally again.
+- Latest release **0.17.0** (2026-12-04), listed in the official community plugin registry. Spec 004 (#146, chain-limit FULL; 0.16.0) and spec 005 (#178, FULL blob reuse; 0.17.0) shipped. User to measure the < 5 min Privat-Test KPI. Follow-ups from spec 005: GCService↔BlobInventory import cycle, duplicated closed-queue check, harness copy of main.ts `runQueued`; file-size split tracked in #181.
+- Open bugs, in order: #186 restore.mjs not shipped as release asset (in progress), #188 dry-run setting has no effect (decision 2026-12-15: remove the setting + docs, don't wire it), #187 settings show hard-coded zeros (retention estimate, Dropbox usage) — then #73 screenshots.
+- Other open: #141 remaining diagnostics (P1), #181 refactor, #165/#167 (P2), #153 settings icon, #177 dev-only audit findings, #199 simplify `captureFocus` once minAppVersion >= 1.16.0. Priority labels: `P0-must` / `P1-should` / `P2-could`.
+- Dependabot (2026-12-15): prefix is scope-less (`chore` / `ci`) so titles pass the PR-title check; codeql-action steps grouped (#198). The tar/glob/minimatch alerts from npm bundled in `@semantic-release/npm` were dismissed as tolerable risk — no upstream fix (npm 12.2.3 still ships tar ^7.5.22).
+- Local `node_modules` is from 2026-12-02 (obsidian 1.14.4); `main` now pins obsidian 1.16.0 — refresh with a non-sandboxed `npm ci` before relying on local lint for deprecations.
 
 ## Done (history)
 
