@@ -1,6 +1,6 @@
 ---
 title: "Phase 1: Measurement and derivation"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 1
 ---
@@ -77,6 +77,6 @@ Establishes the measurement and the pure functions that turn a listing into usag
   4. Validate: Unit tests pass; lint clean; types check.
   5. Success: Estimate derived from the profile `[ref: PRD/AC-F3.1]`; monotonic and floored `[ref: PRD/AC-F3.3]` `[ref: PRD/AC-F3.4]`; storage model per ADR-2 `[ref: SDD/Architecture Decisions; ADR-2]`
 
-- [ ] **T1.5 Phase Validation** `[activity: validate]`
+- [x] **T1.5 Phase Validation** `[activity: validate]`
 
   - Run all Phase 1 tests, `npm run lint`, `npx tsc --noEmit -p .`, `npm test`. Verify against SDD data models and the walkthrough numbers. T1.0 finding recorded in the SDD (or marked unverified).
