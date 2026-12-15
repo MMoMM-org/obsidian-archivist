@@ -347,7 +347,8 @@ SettingsLiveValues (NEW):
     loadVaultStats: () => Promise<VaultStats | null>,   # vaultStatsOf(await PluginStore.loadIndex()); null when no/corrupt index
     getRetention: () => RetentionSettings,         # for percent_of_cap in the log
     connected: boolean,                            # initial state from tokens at onload
-    logger: Logger, now?: () => number, ttlMs?: number   # ttlMs default 15 min
+    logger: Logger, now?: () => number, ttlMs?: number,  # ttlMs default 15 min
+    failureBackoffMs?: number                      # default FAILURE_BACKOFF_MS (60 s); test seam
   })
   current(): LiveValues                            # sync, no I/O
   refresh(): Promise<LiveValues>                   # never rejects; TTL-gated; the logged trigger is derived:
@@ -624,7 +625,7 @@ sequenceDiagram
 ### Error Handling
 
 - **Not connected** (`dropboxProxy` throws "not yet initialised", or no tokens): state `disconnected`, set at onload from tokens and by `invalidate('disconnected')`; `refresh` makes no call.
-- **Network / 5xx**: `DropboxClient` retries (5 attempts); a final failure is caught in `SettingsLiveValues.measure`, logged `storage_measure_failed {trigger, code, ms}`, last good value kept. After a failure, `refresh()` does not start another measurement for `FAILURE_BACKOFF_MS` (60 s) — the settings tab re-renders on every edit, so without the backoff each keystroke would start a new listing; `invalidate()` (backup, connect, disconnect) clears the backoff. Every step after the probe (percent-of-cap, profile, logging) runs inside the same never-rejecting guard, so `refresh()` cannot reject.
+- **Network / 5xx**: `DropboxClient` retries (5 attempts); a final failure is caught in `SettingsLiveValues.measure`, logged `storage_measure_failed {trigger, code, ms}`, last good value kept. After a failure, `refresh()` does not start another measurement for `FAILURE_BACKOFF_MS` (60 s) — the settings tab re-renders on every edit, so without the backoff each keystroke would start a new listing; `invalidate()` (backup, connect, disconnect) clears the backoff. Every step after the probe (percent-of-cap, profile, logging) runs inside the same never-rejecting guard, so `refresh()` cannot reject; an unexpected error there keeps the usage just measured, drops the profile (it may not match the new usage) and logs `settings_live_values_failed {code}`. The log `ms` fields are timed with the injected clock around the probe.
 - **Rate limit (429)**: shared back-off in `DropboxClient`; same handling as above.
 - **Auth revoked** (`AuthError TOKEN_REVOKED`): logged as a failure code; the existing auth banners handle re-connect; `invalidate('connected')` after re-auth resets the state.
 - **Vault folder not created yet** (connected, no backup): `listFolderMeasured` throws `PathError PATH_NOT_FOUND` → the probe returns an empty summary → usage `measured`, 0 B; profile `null`.
@@ -749,6 +750,8 @@ stateDiagram-v2
     unmeasured --> disconnected: disconnected
     unmeasured --> unmeasured: connected
     disconnected --> disconnected: disconnected
+    measured --> measured: backup_succeeded (value kept, forceStale → re-measure)
+    note right of measured: dispose() on unload freezes the state; later results are ignored
 ```
 
 ### System-Wide Patterns
@@ -757,7 +760,7 @@ stateDiagram-v2
 - Error Handling: local — `SettingsLiveValues` never rejects; the tab's existing per-field fallback stays as a second guard.
 - Performance: no I/O in renderers; one listing per trigger; summarizing is O(files) in plain loops (≈ 13 k entries for Privat-Test, well under 10 ms).
 - i18n/L10n: English strings in `strings.ts`, sentence case.
-- Logging/Auditing: `storage_measured {trigger, ms, requests, bytes, files, skipped_entries, percent_of_cap}` (`percent_of_cap` ≥ warn % is the "warning shown" signal for the PRD's business-impact KPI), `storage_measure_failed {trigger, code, ms}`, `retention_profile_computed {vault_bytes, snapshots_per_day, churn_bytes_per_day, history_days}`, `retention_profile_failed {code}`; debug level; no paths, no hashes. A reused value logs none of these.
+- Logging/Auditing: `storage_measured {trigger, ms, requests, bytes, files, skipped_entries, percent_of_cap}` (`percent_of_cap` ≥ warn % is the "warning shown" signal for the PRD's business-impact KPI), `storage_measure_failed {trigger, code, ms}`, `retention_profile_computed {vault_bytes, snapshots_per_day, churn_bytes_per_day, history_days}`, `retention_profile_failed {code}`, `settings_live_values_failed {code}` (unexpected error after the probe — caught by the never-reject guard); debug level; no paths, no hashes. A reused value, or a refresh skipped by the failure backoff, logs none of these.
 
 ### Multi-Component Patterns (if applicable)
 
