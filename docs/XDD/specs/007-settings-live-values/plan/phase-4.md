@@ -42,7 +42,7 @@ Connects the service to the plugin lifecycle, aligns the docs, and proves the wh
   4. Validate: Lifecycle/integration tests pass; lint clean; types check; `rg "getUsedBytes|dropboxUsedBytes|getRetentionProfile" src tests` finds nothing.
   5. Success: Settings show real values in a running plugin `[ref: PRD/AC-F1.1]`; designated-device stubs untouched (#203) `[ref: SDD/Implementation Boundaries]`
 
-- [ ] **T4.2 End-to-end settings flow test** `[activity: integration-test]`
+- [x] **T4.2 End-to-end settings flow test** `[activity: integration-test]`
 
   1. Prime: integration harness and the settings-tab integration test `[ref: SDD/Runtime View; Primary Flow]`
   2. Test (extend `tests/ui/settings-tab.integration.test.ts` or add `tests/integration/settings-live-values.test.ts` with a fake Dropbox listing): open tab → "not measured yet" → measurement lands → usage row and estimate show values while a text input being edited keeps its value; a backup success re-measures and the row changes; usage over the threshold shows the banner and the scheduler/backup path is unaffected (backup still runs) `[ref: PRD/AC-F1.5]` `[ref: PRD/AC-F1.6]` `[ref: PRD/AC-F2.6]`
