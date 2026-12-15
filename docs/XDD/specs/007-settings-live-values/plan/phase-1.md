@@ -61,7 +61,7 @@ Establishes the measurement and the pure functions that turn a listing into usag
   4. Validate: Unit tests pass; lint clean; types check (main.ts construction updated to the new constructor; it stays unused until Phase 4).
   5. Success: Only this vault's folder is counted `[ref: PRD/AC-F1.10]`; a not-yet-created folder measures 0 B `[ref: PRD/Detailed Feature Specifications; Edge Cases]`; the warning threshold arithmetic is shared `[ref: PRD/AC-F2.1]` `[ref: PRD/AC-F2.5]`; the listing carries everything ADR-1 needs `[ref: SDD/Application Data Models]`
 
-- [ ] **T1.3 `historyProfile` and the new `RetentionProfile` shape** `[activity: backend-domain]`
+- [x] **T1.3 `historyProfile` and the new `RetentionProfile` shape** `[activity: backend-domain]`
 
   1. Prime: traced walkthrough and variants `[ref: SDD/Implementation Examples; History profile and the estimate]`; `RetentionProfile` new fields `[ref: SDD/Application Data Models]`
   2. Test (`tests/services/retention/history-profile.test.ts`): walkthrough numbers (140 snapshots/7 days → 20/day, 70 MiB → 10 MiB/day, manifest means, `fixed_bytes` = `root_bytes`, `history_days` 7); window starts at the first commit when younger than 7 days (initial upload excluded); < 1 day after first commit → `null`; no snapshots (e.g. first FULL still uploading: blobs, no manifest) → `null`; `VaultStats` `null` → `null`; no INC → 4 KiB fallback; no FULL → `file_count` × 160 B; a non-finite window → `null` (no NaN fields); pure (same input → same output, no clock reads). `vaultStatsOf`: sums `size` over unique hashes (two paths with one hash count once), `null` index → `null`.
