@@ -1,8 +1,9 @@
 // SettingsContext — snapshot of dependencies each section renderer needs.
 //
 // Kept deliberately thin: only the behavioural surfaces a section touches
-// (read settings, persist changes, call through to OAuth / device /
-// storage-probe services). Tests assemble a minimal context with fakes.
+// (read settings, persist changes, call through to OAuth / device services,
+// read the session's live storage values). Tests assemble a minimal context
+// with fakes.
 
 import type { PluginSettings } from '../../model/Settings';
 
@@ -16,8 +17,14 @@ export interface DropboxSurface {
   /** Null when disconnected. */
   getAccountEmail(): Promise<string | null>;
   disconnect(): Promise<void>;
-  /** Current bytes used under the plugin's app-scoped Dropbox folder. */
-  getUsedBytes(): Promise<number>;
+}
+
+/** The settings tab's view of SettingsLiveValues (spec 007). */
+export interface LiveValuesSurface {
+  /** Header-render fetch while the tab is shown; may measure. Never rejects in production. */
+  fetch(): Promise<LiveValues>;
+  /** Forced refresh while the tab is hidden; no I/O, no measurement. */
+  current(): LiveValues;
 }
 
 export interface OAuthSurface {
@@ -80,12 +87,12 @@ export interface SettingsContext {
   deviceDesignated: boolean;
   /** Pre-fetched account email. Null when disconnected. */
   dropboxAccountEmail: string | null;
-  /** Pre-fetched current Dropbox usage in bytes. */
-  dropboxUsedBytes: number;
+  /** Pre-fetched storage usage and retention profile; renderers read only this. */
+  liveValues: LiveValues;
+  live: LiveValuesSurface;
   device: DeviceSurface;
   dropbox: DropboxSurface;
   oauth: OAuthSurface;
-  getRetentionProfile: () => RetentionProfile;
   estimateRetention: (profile: RetentionProfile, settings: PluginSettings) => RetentionEstimate;
   /** Clears the local manifest copies and shows the outcome notice (spec 003, PRD F6). */
   manifestCache: ManifestCacheSurface;

@@ -20,10 +20,13 @@ import type {
 import { Setting, type MockEl } from '../fixtures/obsidian-mock';
 import { ArchivistSettingTab, persistentToBannerSpec } from '../../src/ui/SettingsTab';
 import type { NoticeCenter, PersistentBanner } from '../../src/ui/NoticeCenter';
-import type { SettingsContext } from '../../src/ui/settings/context';
+import type { LiveValues, SettingsContext } from '../../src/ui/settings/context';
 import type { Logger } from '../../src/infra/Logger';
 import { DEFAULT_SETTINGS, type PluginSettings } from '../../src/model/Settings';
 import { S } from '../../src/ui/strings';
+import { measuredLive, staticLive, UNMEASURED } from '../fixtures/settings-live';
+import { SettingsLiveValues } from '../../src/services/SettingsLiveValues';
+import type { StorageListingSummary } from '../../src/services/StorageProbe';
 
 const GB = 1024 * 1024 * 1024;
 const UPDATE_DEBOUNCE_MS = 150;
@@ -89,7 +92,6 @@ function makeHarness(opts: HarnessOptions = {}): Harness {
     },
     deviceDesignated: opts.deviceDesignated ?? true,
     dropboxAccountEmail: null,
-    dropboxUsedBytes: opts.usedBytes ?? 0,
     device: {
       isDesignated: async () => true,
       takeOwnership: () => {
@@ -104,13 +106,12 @@ function makeHarness(opts: HarnessOptions = {}): Harness {
     dropbox: {
       getAccountEmail: async () => null,
       disconnect: async () => {},
-      getUsedBytes: async () => 0,
     },
     oauth: {
       isConnected: async () => false,
       beginAuth: async () => {},
     },
-    getRetentionProfile: () => ({ vault_bytes: 0, snapshots_per_day: 0, churn_bytes_per_day: 0, full_manifest_bytes: 0, inc_manifest_bytes: 0, fixed_bytes: 0, history_days: 0 }),
+    ...staticLive(opts.usedBytes === undefined ? UNMEASURED : measuredLive(opts.usedBytes)),
     estimateRetention: () => ({ snapshots: 0, gb: 0 }),
     confirm: async () => true,
     manifestCache: { clear: async () => {} },
@@ -634,12 +635,16 @@ describe('ArchivistSettingTab — class shape', () => {
 interface AsyncValues {
   designated: boolean;
   email: string | null;
-  used: number;
+  live: LiveValues;
 }
 
 interface FetchStub {
   /** Number of refreshAsyncFields fetches started (one isDesignated call each). */
   calls: () => number;
+  /** Number of live.fetch() calls (may measure). */
+  liveFetches: () => number;
+  /** Number of live.current() calls (never measures). */
+  liveReads: () => number;
 }
 
 /** Makes the async surfaces resolve with `values`, defaulting to the cached ctx (no change). */
@@ -647,17 +652,33 @@ function stubFetch(h: Harness, values: Partial<AsyncValues> = {}): FetchStub {
   const v: AsyncValues = {
     designated: h.ctx.deviceDesignated,
     email: h.ctx.dropboxAccountEmail,
-    used: h.ctx.dropboxUsedBytes,
+    live: h.ctx.liveValues,
     ...values,
   };
   let calls = 0;
+  let liveFetches = 0;
+  let liveReads = 0;
   h.ctx.device.isDesignated = () => {
     calls += 1;
     return Promise.resolve(v.designated);
   };
   h.ctx.dropbox.getAccountEmail = () => Promise.resolve(v.email);
-  h.ctx.dropbox.getUsedBytes = () => Promise.resolve(v.used);
-  return { calls: () => calls };
+  h.ctx.live = {
+    fetch: () => {
+      liveFetches += 1;
+      return Promise.resolve(v.live);
+    },
+    current: () => {
+      liveReads += 1;
+      return v.live;
+    },
+  };
+  return { calls: () => calls, liveFetches: () => liveFetches, liveReads: () => liveReads };
+}
+
+/** Models Obsidian showing or hiding the settings tab (containerEl.isShown()). */
+function setShown(h: Harness, shown: boolean): void {
+  (h.tab.containerEl as unknown as { _shown: boolean })._shown = shown;
 }
 
 interface ValueDeferred<T> {
@@ -771,12 +792,13 @@ describe('ArchivistSettingTab — refresh orchestration', () => {
 
   it('a fetch with a change calls update() exactly once', async () => {
     const h = makeHarness();
-    stubFetch(h, { used: 5 * GB });
+    const measured = measuredLive(5 * GB);
+    stubFetch(h, { live: measured });
     renderHeader(h.tab);
     await settle();
     vi.advanceTimersByTime(10 * UPDATE_DEBOUNCE_MS);
     expect(h.tab._updateCalls).toBe(1);
-    expect(h.ctx.dropboxUsedBytes).toBe(5 * GB);
+    expect(h.ctx.liveValues).toBe(measured);
   });
 
   it('skips a second fetch while one is in flight, and runs one after it settles', async () => {
@@ -905,7 +927,7 @@ describe('ArchivistSettingTab — refresh orchestration', () => {
   it('teardown during an in-flight fetch with a queued refresh() starts no follow-up, calls no update(), throws nothing', async () => {
     await withUnhandledSpy(async (onUnhandled) => {
       const h = makeHarness();
-      const fetch = stubFetch(h, { used: 7 * GB });
+      const fetch = stubFetch(h, { live: measuredLive(7 * GB) });
       const email = valueDeferred<string | null>();
       h.ctx.dropbox.getAccountEmail = () => email.promise;
       renderHeader(h.tab);
@@ -940,7 +962,7 @@ describe('ArchivistSettingTab — refresh orchestration', () => {
   it('a forced refresh whose fetch throws still calls update() once and logs the failure', async () => {
     const h = makeHarness();
     stubFetch(h);
-    h.ctx.dropbox.getUsedBytes = () => {
+    h.ctx.live.fetch = () => {
       throw new Error('probe gone');
     };
     await h.tab.refresh();
@@ -974,15 +996,15 @@ describe('ArchivistSettingTab — refresh orchestration', () => {
     await withUnhandledSpy(async (onUnhandled) => {
       const h = makeHarness();
       const fetch = stubFetch(h);
-      const healthy = h.ctx.dropbox.getUsedBytes;
-      h.ctx.dropbox.getUsedBytes = () => {
+      const healthy = h.ctx.live.fetch;
+      h.ctx.live.fetch = () => {
         throw new Error('probe gone');
       };
       renderHeader(h.tab);
       await settle();
       expect(h.logger.warn).toHaveBeenCalledWith('settings_refresh_failed', { error: new Error('probe gone') });
 
-      h.ctx.dropbox.getUsedBytes = healthy;
+      h.ctx.live.fetch = healthy;
       renderHeader(h.tab);
       await settle();
       expect(fetch.calls()).toBe(2);
@@ -994,7 +1016,7 @@ describe('ArchivistSettingTab — refresh orchestration', () => {
   it('plugin teardown during an in-flight fetch completes without throwing, schedules nothing, and resets the guard', async () => {
     await withUnhandledSpy(async (onUnhandled) => {
       const h = makeHarness();
-      const fetch = stubFetch(h, { used: 7 * GB });
+      const fetch = stubFetch(h, { live: measuredLive(7 * GB) });
       const email = valueDeferred<string | null>();
       h.ctx.dropbox.getAccountEmail = () => email.promise;
       renderHeader(h.tab);
@@ -1107,6 +1129,200 @@ describe('ArchivistSettingTab — refresh orchestration', () => {
     renderHeader(h.tab);
     await settle();
     expect(h.ctx.deviceDesignated).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Live values through the async-field fetch (spec 007 T3.1)
+// ---------------------------------------------------------------------------
+
+const PROFILE = {
+  vault_bytes: GB,
+  snapshots_per_day: 4,
+  churn_bytes_per_day: 0,
+  full_manifest_bytes: 0,
+  inc_manifest_bytes: 0,
+  fixed_bytes: 0,
+  history_days: 7,
+};
+
+/** 10 GB cap, warn at 80 % → a STORAGE banner from 8 GB used. */
+function withSmallCap(s: PluginSettings): void {
+  s.retention.storage_hard_limit_gb = 10;
+  s.retention.storage_warn_at_percent = 80;
+}
+
+function listingOf(totalBytes: number, measuredAt: number): StorageListingSummary {
+  return {
+    total_bytes: totalBytes,
+    file_count: 1,
+    requests: 1,
+    duration_ms: 1,
+    measured_at: measuredAt,
+    skipped_entries: 0,
+    root_bytes: 0,
+    snapshots: [],
+    blob_uploads: [],
+  };
+}
+
+/** Control rows as [row name, control key], in render order. */
+function controlRowsOf(items: SettingDefinitionGroup[]): Array<[string, string]> {
+  return items.flatMap(itemsOf).flatMap((d): Array<[string, string]> => (d.control ? [[d.name, d.control.key]] : []));
+}
+
+describe('ArchivistSettingTab — live values', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('the header render calls live.fetch() once and writes the result into ctx.liveValues', async () => {
+    const h = makeHarness();
+    const measured = measuredLive(3 * GB, PROFILE, 1_000);
+    const fetch = stubFetch(h, { live: measured });
+    renderHeader(h.tab);
+    await settle();
+    expect(fetch.liveFetches()).toBe(1);
+    expect(fetch.liveReads()).toBe(0);
+    expect(h.ctx.liveValues).toBe(measured);
+  });
+
+  it.each<[string, LiveValues, LiveValues]>([
+    ['state (unmeasured → disconnected)', UNMEASURED, { usage: { state: 'disconnected' }, profile: null }],
+    ['state (unmeasured → measured)', UNMEASURED, measuredLive(0, null, 1_000)],
+    ['bytes', measuredLive(GB, PROFILE, 1_000), measuredLive(2 * GB, PROFILE, 1_000)],
+    ['measured_at', measuredLive(GB, PROFILE, 1_000), measuredLive(GB, PROFILE, 2_000)],
+    ['profile identity', measuredLive(GB, PROFILE, 1_000), measuredLive(GB, { ...PROFILE }, 1_000)],
+  ])('a changed %s schedules exactly one update()', async (_label, before, after) => {
+    const h = makeHarness();
+    h.ctx.liveValues = before;
+    stubFetch(h, { live: after });
+    renderHeader(h.tab);
+    await settle();
+    vi.advanceTimersByTime(10 * UPDATE_DEBOUNCE_MS);
+    expect(h.tab._updateCalls).toBe(1);
+    expect(h.ctx.liveValues).toBe(after);
+  });
+
+  it.each<[string, LiveValues, LiveValues]>([
+    ['measured, same profile object', measuredLive(GB, PROFILE, 1_000), measuredLive(GB, PROFILE, 1_000)],
+    ['unmeasured', UNMEASURED, { usage: { state: 'unmeasured' }, profile: null }],
+    ['disconnected', { usage: { state: 'disconnected' }, profile: null }, { usage: { state: 'disconnected' }, profile: null }],
+  ])('an equal reading (%s) in a new object schedules no update()', async (_label, before, after) => {
+    const h = makeHarness();
+    h.ctx.liveValues = before;
+    stubFetch(h, { live: after });
+    renderHeader(h.tab);
+    await settle();
+    vi.advanceTimersByTime(10 * UPDATE_DEBOUNCE_MS);
+    expect(h.tab._updateCalls).toBe(0);
+  });
+
+  it('a rejecting live.fetch keeps the cached liveValues, schedules no update() and raises nothing', async () => {
+    await withUnhandledSpy(async (onUnhandled) => {
+      const h = makeHarness();
+      const cached = measuredLive(GB, PROFILE, 1_000);
+      h.ctx.liveValues = cached;
+      stubFetch(h);
+      h.ctx.live.fetch = () => Promise.reject(new Error('listing failed'));
+      renderHeader(h.tab);
+      await settle();
+      vi.advanceTimersByTime(10 * UPDATE_DEBOUNCE_MS);
+      expect(h.ctx.liveValues).toBe(cached);
+      expect(h.tab._updateCalls).toBe(0);
+      await flushRejections();
+      expect(onUnhandled).not.toHaveBeenCalled();
+    });
+  });
+
+  it('a forced refresh() while the tab is hidden reads live.current() and starts no measurement', async () => {
+    const h = makeHarness();
+    const latest = measuredLive(2 * GB, PROFILE, 2_000);
+    const fetch = stubFetch(h, { live: latest });
+    setShown(h, false);
+    await h.tab.refresh();
+    vi.advanceTimersByTime(UPDATE_DEBOUNCE_MS);
+    expect(fetch.liveFetches()).toBe(0);
+    expect(fetch.liveReads()).toBe(1);
+    expect(h.ctx.liveValues).toBe(latest);
+    expect(h.tab._updateCalls).toBe(1);
+  });
+
+  it('a forced refresh() while the tab is shown calls live.fetch()', async () => {
+    const h = makeHarness();
+    const fetch = stubFetch(h, { live: measuredLive(2 * GB, PROFILE, 2_000) });
+    setShown(h, true);
+    await h.tab.refresh();
+    expect(fetch.liveFetches()).toBe(1);
+    expect(fetch.liveReads()).toBe(0);
+  });
+
+  it('closing the tab before the measurement lands throws nothing; the next open shows it without a new probe call', async () => {
+    await withUnhandledSpy(async (onUnhandled) => {
+      const h = makeHarness({ settings: withSmallCap });
+      stubFetch(h);
+      const listing = valueDeferred<StorageListingSummary>();
+      let probeCalls = 0;
+      const live = new SettingsLiveValues({
+        probe: {
+          measure: () => {
+            probeCalls += 1;
+            return listing.promise;
+          },
+        },
+        loadVaultStats: () => Promise.resolve(null),
+        getRetention: () => h.ctx.getSettings().retention,
+        connected: true,
+        logger: h.logger as unknown as Logger,
+        now: () => 5_000,
+      });
+      h.ctx.liveValues = live.current();
+      h.ctx.live = { fetch: () => live.refresh(), current: () => live.current() };
+
+      renderHeader(h.tab); // open: the header fetch starts the measurement
+      await settle();
+      expect(probeCalls).toBe(1);
+
+      setShown(h, false); // closed while the listing runs
+      listing.resolve(listingOf(9 * GB, 5_000));
+      await settle();
+      vi.advanceTimersByTime(10 * UPDATE_DEBOUNCE_MS);
+
+      setShown(h, true); // reopened: the fresh value is reused
+      renderHeader(h.tab);
+      await settle();
+      expect(probeCalls).toBe(1);
+      expect(h.ctx.liveValues.usage).toEqual({ state: 'measured', bytes: 9 * GB, measured_at: 5_000 });
+      expect(namesOf(groupByHeading(h.tab, S.SETTINGS_SECTION_RETENTION))).toContain('banner:STORAGE');
+      await flushRejections();
+      expect(onUnhandled).not.toHaveBeenCalled();
+    });
+  });
+
+  it('an update() triggered by a late measurement keeps every input row keyed as before', async () => {
+    const h = makeHarness({ settings: withSmallCap });
+    stubFetch(h);
+    const late = valueDeferred<LiveValues>();
+    h.ctx.live.fetch = () => late.promise;
+    const before = groupsOf(h.tab);
+
+    renderHeader(h.tab);
+    await settle();
+    late.resolve(measuredLive(9 * GB, PROFILE, 1_000)); // crosses the warning threshold
+    await settle();
+    vi.advanceTimersByTime(UPDATE_DEBOUNCE_MS);
+    expect(h.tab._updateCalls).toBe(1);
+
+    const after = h.tab.settingItems as SettingDefinitionGroup[];
+    expect(controlRowsOf(after)).toEqual(controlRowsOf(before));
+    const staticNames = (groups: SettingDefinitionGroup[]): string[] =>
+      groups.flatMap(namesOf).filter((n) => n.startsWith('static:'));
+    expect(staticNames(after)).toEqual(staticNames(before));
+    expect(after.flatMap(namesOf)).toContain('banner:STORAGE');
   });
 });
 

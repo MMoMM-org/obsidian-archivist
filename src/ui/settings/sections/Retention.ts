@@ -3,14 +3,15 @@
 // Four tier inputs + recent_hours sub-control, storage hard-limit, warn-%,
 // and a live-recomputing estimate row.
 //
-// Storage warning: if dropboxUsedBytes >= warn_percent * hard_limit_gb * GB,
-// a persistent warning banner is prepended (shown above the section).
+// Storage warning: if the measured usage (ctx.liveValues) >= warn_percent *
+// hard_limit_gb * GB, a warning banner is prepended (shown above the section);
+// unknown usage never warns.
 // Clicking "storage" from a top-tab banner also drops the user here.
 
 import type { SectionHost } from '../SectionHost';
 import type { SettingsContext } from '../context';
 import { S } from '../../strings';
-import type { RetentionSettings } from '../../../model/Settings';
+import type { PluginSettings, RetentionSettings } from '../../../model/Settings';
 
 const GB = 1024 * 1024 * 1024;
 
@@ -24,9 +25,11 @@ export function renderRetention(host: SectionHost, ctx: SettingsContext): void {
   const r = settings.retention;
 
   // ---- Storage warning banner (section-level) -----------------------------
+  const usage = ctx.liveValues.usage;
+  const usedBytes = usage.state === 'measured' ? usage.bytes : null;
   const warnThresholdBytes = (r.storage_warn_at_percent / 100) * r.storage_hard_limit_gb * GB;
-  if (ctx.dropboxUsedBytes >= warnThresholdBytes && warnThresholdBytes > 0) {
-    const pct = Math.round((ctx.dropboxUsedBytes / (r.storage_hard_limit_gb * GB)) * 100);
+  if (usedBytes !== null && usedBytes >= warnThresholdBytes && warnThresholdBytes > 0) {
+    const pct = Math.round((usedBytes / (r.storage_hard_limit_gb * GB)) * 100);
     host.field({
       kind: 'banner',
       code: 'STORAGE',
@@ -134,12 +137,15 @@ export function renderRetention(host: SectionHost, ctx: SettingsContext): void {
   });
 
   // ---- Live estimate row --------------------------------------------------
-  const profile = ctx.getRetentionProfile();
+  // Always present, so the static row keys stay stable across states.
+  host.field({ kind: 'static', text: estimateText(ctx, settings) });
+}
+
+function estimateText(ctx: SettingsContext, settings: PluginSettings): string {
+  const { profile } = ctx.liveValues;
+  if (!profile) return 'Estimate: not enough backup history yet.';
   const est = ctx.estimateRetention(profile, settings);
-  host.field({
-    kind: 'static',
-    text: `Estimate: ~${est.snapshots} snapshots kept, ~${est.gb} GB. Based on last 7-day edit rate.`,
-  });
+  return `Estimate: ~${est.snapshots} snapshots kept, ~${est.gb} GB. Based on last 7-day edit rate.`;
 }
 
 function mergeRetention(

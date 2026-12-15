@@ -3,18 +3,30 @@
 import { describe, expect, it } from 'vitest';
 import { renderRetention } from '../../src/ui/settings/sections/Retention';
 import { RecordingSectionHost } from '../fixtures/recording-section-host';
-import type { SettingsContext, RetentionEstimate } from '../../src/ui/settings/context';
+import type { LiveValues, SettingsContext, RetentionEstimate, RetentionProfile } from '../../src/ui/settings/context';
 import {
   DEFAULT_SETTINGS,
   type PluginSettings,
   type RetentionSettings,
 } from '../../src/model/Settings';
 import { S } from '../../src/ui/strings';
+import { measuredLive, staticLive, UNMEASURED } from '../fixtures/settings-live';
 
 interface StubOpts {
   settings?: PluginSettings;
-  dropboxUsedBytes?: number;
+  /** Measured usage; omitted → `unmeasured`. */
+  usedBytes?: number;
+  /** Retention profile; omitted → a 1 MiB / 10 per day profile, `null` → none. */
+  profile?: RetentionProfile | null;
   estimateResult?: RetentionEstimate;
+}
+
+const PROFILE: RetentionProfile = { vault_bytes: 1024 * 1024, snapshots_per_day: 10, churn_bytes_per_day: 0, full_manifest_bytes: 0, inc_manifest_bytes: 0, fixed_bytes: 0, history_days: 7 };
+
+function liveOf(opts: StubOpts): LiveValues {
+  const profile = opts.profile === undefined ? PROFILE : opts.profile;
+  if (opts.usedBytes === undefined) return { ...UNMEASURED, profile };
+  return measuredLive(opts.usedBytes, profile);
 }
 
 function makeCtx(opts: StubOpts = {}): {
@@ -33,7 +45,6 @@ function makeCtx(opts: StubOpts = {}): {
     },
     deviceDesignated: true,
     dropboxAccountEmail: null,
-    dropboxUsedBytes: opts.dropboxUsedBytes ?? 0,
     device: {
       isDesignated: async () => true,
       takeOwnership: async () => {},
@@ -42,13 +53,12 @@ function makeCtx(opts: StubOpts = {}): {
     dropbox: {
       getAccountEmail: async () => null,
       disconnect: async () => {},
-      getUsedBytes: async () => 0,
     },
     oauth: {
       isConnected: async () => false,
       beginAuth: async () => {},
     },
-    getRetentionProfile: () => ({ vault_bytes: 1024 * 1024, snapshots_per_day: 10, churn_bytes_per_day: 0, full_manifest_bytes: 0, inc_manifest_bytes: 0, fixed_bytes: 0, history_days: 0 }),
+    ...staticLive(liveOf(opts)),
     estimateRetention: () => {
       estimateCalls += 1;
       return opts.estimateResult ?? { snapshots: 123, gb: 4.56 };
@@ -119,6 +129,17 @@ describe('renderRetention — fields present', () => {
     expect(staticFields[0]).toContain('1.25');
     expect(harness.estimateCalls).toBe(1);
   });
+
+  it('keeps the estimate row without a profile and does not run the estimator', () => {
+    const host = new RecordingSectionHost();
+    const harness = makeCtx({ profile: null });
+    renderRetention(host, harness.ctx);
+
+    const staticFields = host.fields().filter((f) => f.kind === 'static');
+    expect(staticFields).toHaveLength(1);
+    expect((staticFields[0] as { text: string }).text).toBe('Estimate: not enough backup history yet.');
+    expect(harness.estimateCalls).toBe(0);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -153,7 +174,7 @@ describe('renderRetention — storage warning banner', () => {
       retention: { ...DEFAULT_SETTINGS.retention, storage_hard_limit_gb: 200, storage_warn_at_percent: 80 },
     };
     const usedBytes = 180 * 1024 * 1024 * 1024;
-    renderRetention(host, makeCtx({ settings, dropboxUsedBytes: usedBytes }).ctx);
+    renderRetention(host, makeCtx({ settings, usedBytes }).ctx);
 
     const banners = host.fields().filter((f) => f.kind === 'banner');
     expect(banners).toHaveLength(1);
@@ -163,9 +184,19 @@ describe('renderRetention — storage warning banner', () => {
   it('no banner when usage is below the warn threshold', () => {
     const host = new RecordingSectionHost();
     const usedBytes = 50 * 1024 * 1024 * 1024; // 50 GB of 200 limit × 80% = 160 GB threshold
-    renderRetention(host, makeCtx({ dropboxUsedBytes: usedBytes }).ctx);
+    renderRetention(host, makeCtx({ usedBytes }).ctx);
     const banners = host.fields().filter((f) => f.kind === 'banner');
     expect(banners).toHaveLength(0);
+  });
+
+  it('no banner while usage is not measured, whatever the threshold', () => {
+    const host = new RecordingSectionHost();
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      retention: { ...DEFAULT_SETTINGS.retention, storage_hard_limit_gb: 1, storage_warn_at_percent: 50 },
+    };
+    renderRetention(host, makeCtx({ settings }).ctx);
+    expect(host.fields().filter((f) => f.kind === 'banner')).toHaveLength(0);
   });
 
   it('no banner when hard_limit_gb is 0 (avoids always-true threshold)', () => {
@@ -174,7 +205,7 @@ describe('renderRetention — storage warning banner', () => {
       ...DEFAULT_SETTINGS,
       retention: { ...DEFAULT_SETTINGS.retention, storage_hard_limit_gb: 0 },
     };
-    renderRetention(host, makeCtx({ settings, dropboxUsedBytes: 10 }).ctx);
+    renderRetention(host, makeCtx({ settings, usedBytes: 10 }).ctx);
     const banners = host.fields().filter((f) => f.kind === 'banner');
     expect(banners).toHaveLength(0);
   });

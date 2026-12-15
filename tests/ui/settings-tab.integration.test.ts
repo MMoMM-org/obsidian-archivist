@@ -28,7 +28,7 @@ import type {
 import { Setting, _reconcileRenderRow, type MockEl } from '../fixtures/obsidian-mock';
 import { ArchivistSettingTab } from '../../src/ui/SettingsTab';
 import type { NoticeCenter, PersistentBanner } from '../../src/ui/NoticeCenter';
-import type { SettingsContext } from '../../src/ui/settings/context';
+import type { LiveValues, RetentionProfile, SettingsContext } from '../../src/ui/settings/context';
 import { PluginStore } from '../../src/infra/PluginStore';
 import {
   CHAIN_LIMIT_DEFAULT,
@@ -37,6 +37,7 @@ import {
   type PluginSettings,
 } from '../../src/model/Settings';
 import { S } from '../../src/ui/strings';
+import { measuredLive, staticLive, UNMEASURED } from '../fixtures/settings-live';
 
 const GB = 1024 * 1024 * 1024;
 const FIXTURE_PATH = resolve(
@@ -107,6 +108,13 @@ interface IntegrationOptions {
   banners?: PersistentBanner[];
 }
 
+const PROFILE: RetentionProfile = { vault_bytes: 2 * GB, snapshots_per_day: 40, churn_bytes_per_day: 0, full_manifest_bytes: 0, inc_manifest_bytes: 0, fixed_bytes: 0, history_days: 7 };
+
+/** Measured usage with a profile; no usage given → `unmeasured`, profile kept. */
+function liveOf(usedBytes: number | undefined): LiveValues {
+  return usedBytes === undefined ? { ...UNMEASURED, profile: PROFILE } : measuredLive(usedBytes, PROFILE);
+}
+
 async function bootFromFixture(opts: IntegrationOptions = {}): Promise<IntegrationHarness> {
   // loadData/saveData serialise through JSON like Obsidian's data.json does.
   let onDisk = JSON.stringify(readFixture());
@@ -160,7 +168,6 @@ async function bootFromFixture(opts: IntegrationOptions = {}): Promise<Integrati
     },
     deviceDesignated: true,
     dropboxAccountEmail: null,
-    dropboxUsedBytes: opts.usedBytes ?? 0,
     device: {
       isDesignated: async () => true,
       takeOwnership: () => {
@@ -175,10 +182,9 @@ async function bootFromFixture(opts: IntegrationOptions = {}): Promise<Integrati
     dropbox: {
       getAccountEmail: async () => email,
       disconnect: async () => {},
-      getUsedBytes: async () => opts.usedBytes ?? 0,
     },
     oauth: { isConnected: async () => email !== null, beginAuth: async () => {} },
-    getRetentionProfile: () => ({ vault_bytes: 2 * GB, snapshots_per_day: 40, churn_bytes_per_day: 0, full_manifest_bytes: 0, inc_manifest_bytes: 0, fixed_bytes: 0, history_days: 0 }),
+    ...staticLive(liveOf(opts.usedBytes)),
     estimateRetention: () => ({ snapshots: 123, gb: 4.5 }),
     confirm: async () => true,
     manifestCache: { clear: async () => {} },

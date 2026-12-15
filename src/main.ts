@@ -67,7 +67,7 @@ import { sha256hex } from './infra/Hasher';
 import { slugifyVaultName } from './util/paths';
 import { epochMsFromSnapshotId } from './util/time';
 import { S } from './ui/strings';
-import type { SettingsContext } from './ui/settings/context';
+import type { LiveValues, SettingsContext } from './ui/settings/context';
 import type { LocalIndex } from './model/Index';
 import type { NotifyFn } from './ui/NoticeCenter';
 import type { DropboxClient } from './infra/DropboxClient';
@@ -185,6 +185,9 @@ interface WorkspaceWithLeafState {
  * at a glance instead of guessing which plugin is reporting.
  */
 const NOTICE_PREFIX = 'Archivist: ';
+
+/** T4.1: temporary settings live values until SettingsLiveValues is wired in. */
+const UNMEASURED_PLACEHOLDER: LiveValues = { usage: { state: 'unmeasured' }, profile: null };
 
 export default class ArchivistPlugin extends Plugin {
   private logger: Logger = createLogger(() => false);
@@ -1412,7 +1415,12 @@ export default class ArchivistPlugin extends Plugin {
       },
       deviceDesignated: true,
       dropboxAccountEmail: null,
-      dropboxUsedBytes: 0,
+      // T4.1: replaced by SettingsLiveValues (liveValues = live.current() before the tab exists).
+      liveValues: UNMEASURED_PLACEHOLDER,
+      live: {
+        fetch: () => Promise.resolve(UNMEASURED_PLACEHOLDER),
+        current: () => UNMEASURED_PLACEHOLDER,
+      },
       device: {
         isDesignated: () => Promise.resolve(true),
         takeOwnership: (_label?: string) => Promise.resolve(),
@@ -1435,7 +1443,6 @@ export default class ArchivistPlugin extends Plugin {
           // Settings tab needs to switch back to the empty-state view.
           await this.settingsTab?.refresh();
         },
-        getUsedBytes: () => Promise.resolve(0),
       },
       oauth: {
         isConnected: async () => (await tokenStore.load()) !== null,
@@ -1444,16 +1451,6 @@ export default class ArchivistPlugin extends Plugin {
           activeWindow.open(result.url, '_blank');
         },
       },
-      // Stub until spec 007 Phase 4 wires historyProfile through SettingsLiveValues.
-      getRetentionProfile: () => ({
-        vault_bytes: 0,
-        snapshots_per_day: 0,
-        churn_bytes_per_day: 0,
-        full_manifest_bytes: 0,
-        inc_manifest_bytes: 0,
-        fixed_bytes: 0,
-        history_days: 0,
-      }),
       estimateRetention: () => ({ snapshots: 0, gb: 0 }),
       manifestCache: {
         clear: () => clearCacheWithNotice(manifestCache, notify),

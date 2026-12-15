@@ -13,6 +13,7 @@ import {
 } from '../../src/model/Settings';
 import { guardWrite } from '../../src/ui/settings/DefinitionBuilderHost';
 import { S } from '../../src/ui/strings';
+import { staticLive } from '../fixtures/settings-live';
 
 interface StubOpts {
   settings?: PluginSettings;
@@ -37,7 +38,6 @@ function makeCtx(opts: StubOpts = {}): {
     },
     deviceDesignated: opts.deviceDesignated ?? true,
     dropboxAccountEmail: null,
-    dropboxUsedBytes: 0,
     device: {
       isDesignated: async () => true,
       takeOwnership: async () => {
@@ -50,13 +50,12 @@ function makeCtx(opts: StubOpts = {}): {
     dropbox: {
       getAccountEmail: async () => null,
       disconnect: async () => {},
-      getUsedBytes: async () => 0,
     },
     oauth: {
       isConnected: async () => false,
       beginAuth: async () => {},
     },
-    getRetentionProfile: () => ({ vault_bytes: 0, snapshots_per_day: 0, churn_bytes_per_day: 0, full_manifest_bytes: 0, inc_manifest_bytes: 0, fixed_bytes: 0, history_days: 0 }),
+    ...staticLive(),
     estimateRetention: () => ({ snapshots: 0, gb: 0 }),
     confirm: async () => true,
     manifestCache: { clear: async () => {} },
