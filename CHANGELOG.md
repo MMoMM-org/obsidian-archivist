@@ -1,3 +1,9 @@
+## [0.17.1](https://github.com/MMoMM-org/obsidian-archivist/compare/0.17.0...0.17.1) (2026-12-15)
+
+### Bug Fixes
+
+* **release:** ship restore.mjs as a release asset ([#201](https://github.com/MMoMM-org/obsidian-archivist/issues/201)) ([46f6545](https://github.com/MMoMM-org/obsidian-archivist/commit/46f65459541a415fad2754c8c253478d8a2cd63f)), closes [#186](https://github.com/MMoMM-org/obsidian-archivist/issues/186) [#188](https://github.com/MMoMM-org/obsidian-archivist/issues/188)
+
 ## [0.17.0](https://github.com/MMoMM-org/obsidian-archivist/compare/0.16.0...0.17.0) (2026-12-04)
 
 ### Features
