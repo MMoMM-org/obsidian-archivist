@@ -1,3 +1,9 @@
+## [0.18.1](https://github.com/MMoMM-org/obsidian-archivist/compare/0.18.0...0.18.1) (2026-12-15)
+
+### Bug Fixes
+
+* **oauth:** detect a Dropbox account switch by account_id, not email ([#210](https://github.com/MMoMM-org/obsidian-archivist/issues/210)) ([9a70a72](https://github.com/MMoMM-org/obsidian-archivist/commit/9a70a72e57bbabad62a3a23b07ed68f1cfa201c6)), closes [pre-#209](https://github.com/MMoMM-org/pre-/issues/209) [#209](https://github.com/MMoMM-org/obsidian-archivist/issues/209)
+
 ## [0.18.0](https://github.com/MMoMM-org/obsidian-archivist/compare/0.17.2...0.18.0) (2026-12-15)
 
 ### Features
