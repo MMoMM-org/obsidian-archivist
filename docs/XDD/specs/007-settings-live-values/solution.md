@@ -639,10 +639,10 @@ ALGORITHM: summarize listing (StorageProbe.measure)
 INPUT: entries from listFolderMeasured(vaultRoot(prefix), recursive)
 OUTPUT: StorageListingSummary
 
-0. rel = entry.path with the leading '/' removed, lower-cased (as GCService does); root = prefix lower-cased.
-   Only entries with rel starting with root + '/' are considered.
+0. rel = entry.path with the leading '/' removed; folder segments (vault prefix, `snapshots`, `content`) are compared
+   lower-cased (as GCService does), the file name keeps its case. Only entries under root + '/' are considered.
 1. For each entry with tag 'file' and numeric size: total_bytes += size; file_count++.
-2. If rel is <root>/snapshots/<name>.json and <name> matches SNAPSHOT_ID_RE (ids are lower-case already):
+2. If rel is <root>/snapshots/<name>.json and <name> matches SNAPSHOT_ID_RE (case-sensitive: ids contain an upper-case `T`):
      push { id, type (suffix), created_ms = epochMsFromSnapshotId(id), manifest_bytes = size,
             committed_ms = min(parse(server_modified), measured_at) }.
 3. Else if rel is under <root>/content/ and its last segment is 64 hex chars:
@@ -796,7 +796,7 @@ Not applicable — single in-process component.
 
 ## Quality Requirements
 
-- Performance: opening the settings tab performs no network or disk I/O on the render path; summarizing a 15 k-entry listing < 10 ms (asserted in T1.2); `estimateRetention` < 5 ms (pure arithmetic); at most one listing per 15 minutes while settings are shown, plus one per successful backup while the tab is shown; none while it is hidden.
+- Performance: opening the settings tab performs no network or disk I/O on the render path; summarizing a 15 k-entry listing < 10 ms (target, measured manually — never asserted in `npm test`, per the repo rule that performance checks never gate a build); `estimateRetention` < 5 ms (pure arithmetic); at most one listing per 15 minutes while settings are shown, plus one per successful backup while the tab is shown; none while it is hidden.
 - Usability: no "0" shown for unknown usage; estimate row reacts within the existing 150 ms update debounce; an input being edited keeps its value and focus through background updates.
 - Security: no new scope/host; logs without paths or hashes.
 - Reliability: `SettingsLiveValues.refresh` never rejects; a failure never replaces a good value; results after disconnect/reconnect are discarded.
