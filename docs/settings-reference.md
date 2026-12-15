@@ -134,9 +134,11 @@ Below the limits, two read-only rows show live values:
   not other vaults that back up to the same account. It reads "Storage in
   use: 4.2 GB of 200 GB (2 %), measured 5 minutes ago." (without the cap
   part when the cap is 0). Archivist measures it when you open settings
-  and reuses the result for 15 minutes; after a successful backup, the
-  next time you open settings it measures again. Settings open without
-  waiting, and the row updates in place when the measurement finishes.
+  and reuses the result for 15 minutes. After a successful backup the
+  value counts as out of date: if the settings tab is open it measures
+  again right away, otherwise the next time you open settings. Settings
+  open without waiting, and the row updates in place when the
+  measurement finishes.
   If a measurement fails (offline, rate limit, Dropbox error), the last
   successful value stays, with its age. Before you connect Dropbox the
   row says "available after you connect Dropbox."; until the first
