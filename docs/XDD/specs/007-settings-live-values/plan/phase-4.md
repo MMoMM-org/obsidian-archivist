@@ -1,6 +1,6 @@
 ---
 title: "Phase 4: Wiring, docs and end-to-end validation"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 4
 ---
@@ -58,6 +58,6 @@ Connects the service to the plugin lifecycle, aligns the docs, and proves the wh
   4. Validate: Links resolve; wording sentence case; README needs no change (check).
   5. Success: `[ref: PRD/AC-F4.1]` `[ref: PRD/AC-F4.2]` `[ref: PRD/AC-F4.3]`
 
-- [ ] **T4.4 Final Validation** `[activity: validate]`
+- [x] **T4.4 Final Validation** `[activity: validate]`
 
   - `npm run lint`, `npx tsc --noEmit -p .`, `npm test`, `npm run build` (bundle-size gate). Walk the SDD Acceptance Criteria list and tick each against a test or doc. Manual check in the test vault: settings open instantly, usage appears after the listing, estimate reacts to edits, diagnostic log shows `storage_measured` / `retention_profile_computed` without paths. Live smoke (`live-test` label) still green. Record the post-release KPI checks (usage within 1 % on Privat-Test; estimate within factor 2 after 30 days) as a follow-up note in `docs/ai/memory/context.md`. Spec 006 note: its screenshot fake must set `liveValues` below the warn threshold.

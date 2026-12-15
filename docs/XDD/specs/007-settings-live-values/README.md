@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-15 |
-| **Current Phase** | Ready |
+| **Current Phase** | Implemented |
 | **Decomposition tier** | Incremental |
 | **Model tier** | hard |
 | **Last Updated** | 2026-12-15 |
@@ -48,3 +48,4 @@ GitHub issue #187: the settings context in `src/main.ts` wires placeholders inst
 
 ---
 *This file is managed by the xdd-meta skill.*
+| 2026-12-15 | Implementation complete | Branch feat/187-settings-live-values, 4 phases / 15 tasks; StorageProbe (stateless listing), historyProfile, estimator rewrite, SettingsLiveValues, settings tab + Retention rows, main.ts lifecycle wiring, E2E test, docs. Suite 2567/2567. Open: `[reupload-probe]` result from the `live-test` CI run; manual test-vault check. |
