@@ -140,7 +140,6 @@ describe('renderAdvanced — fields present', () => {
     expect(labels).toEqual([
       S.SETTINGS_EXCLUSION_GLOBS,
       S.SETTINGS_RECONCILE_SCAN,
-      S.SETTINGS_DRY_RUN,
       S.SETTINGS_DIAGNOSTIC_LOGGING,
       S.SETTINGS_VAULT_PREFIX,
       S.SETTINGS_UPLOAD_PARALLELISM,
@@ -325,7 +324,6 @@ describe('renderAdvanced — control keys', () => {
     expect(keys).toEqual([
       'advanced.exclusion_globs',
       'advanced.reconcile_scan_enabled',
-      'advanced.dry_run_mode',
       'advanced.diagnostic_logging',
       'advanced.vault_prefix',
       'advanced.upload_parallelism',

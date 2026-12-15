@@ -476,7 +476,6 @@ export const S = {
   SETTINGS_NUMBER_INVALID: 'Enter a number.',
   SETTINGS_NUMBER_MIN: (min: number) => `Must be at least ${min}.`,
   SETTINGS_NUMBER_MAX: (max: number) => `Must be at most ${max}.`,
-  SETTINGS_DRY_RUN: 'Dry-run mode (no uploads)',
   SETTINGS_DIAGNOSTIC_LOGGING: 'Diagnostic logging (paths visible in logs)',
   SETTINGS_VAULT_PREFIX: 'Dropbox vault folder',
   SETTINGS_VAULT_PREFIX_HELP:
@@ -506,7 +505,6 @@ export const S = {
   ALIASES_ACTIVE_WINDOW: ['quiet hours', 'night'],
   ALIASES_RETENTION_DAILY_DAYS: ['prune', 'keep'],
   ALIASES_STORAGE_HARD_LIMIT: ['quota', 'space'],
-  ALIASES_DRY_RUN: ['test', 'simulate'],
   ALIASES_DIAGNOSTIC_LOGGING: ['debug', 'log'],
   ALIASES_MANIFEST_CACHE: ['reset', 'local data', 'troubleshoot'],
 

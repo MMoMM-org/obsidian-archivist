@@ -408,3 +408,19 @@ describe('Settings — chain limit (schema 1.2, default 150 since 1.3)', () => {
     expect(result.settings as unknown).toEqual(blob);
   });
 });
+
+describe('Settings — dry-run mode removed (#188)', () => {
+  it('has no dry_run_mode in the defaults', () => {
+    expect('dry_run_mode' in DEFAULT_SETTINGS.advanced).toBe(false);
+  });
+
+  it('still loads stored 1.3 settings that carry the old dry_run_mode key', () => {
+    const stored = JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as {
+      advanced: Record<string, unknown>;
+    };
+    stored.advanced.dry_run_mode = true;
+    const { settings, migrated } = parseSettings(stored);
+    expect(migrated).toBe(false);
+    expect(settings.advanced.diagnostic_logging).toBe(DEFAULT_SETTINGS.advanced.diagnostic_logging);
+  });
+});
