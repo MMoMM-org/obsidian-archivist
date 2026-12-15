@@ -36,7 +36,7 @@ phase: 3
 
 Makes the settings tab carry live values and render the usage row, the warning and the estimate from them.
 
-- [ ] **T3.1 Context and tab carry `LiveValues`** `[activity: frontend-ui]`
+- [x] **T3.1 Context and tab carry `LiveValues`** `[activity: frontend-ui]`
 
   1. Prime: async-field pattern and race guard `[ref: SDD/Pattern Documentation]` `[ref: SDD/Runtime View; Primary Flow]`
   2. Test (update `tests/ui/settings-tab.test.ts` and the shared fakes): the header-triggered fetch calls `live.fetch()` and writes `ctx.liveValues`; a changed reading (state, bytes, `measured_at`, profile identity) schedules one `update()`, an unchanged one none; a rejecting `live.fetch` keeps the cached `liveValues` (existing per-field fallback); a forced `refresh()` while the tab is hidden (`containerEl.isShown()` false) reads `live.current()` and starts no measurement; the tab closed before `live.fetch` resolves → no throw, and the next open shows the measured value without a new probe call; designated-toggle race tests still pass unchanged; an input row's `Setting` survives an update triggered by a late measurement (key stability) `[ref: PRD/AC-F1.4]` `[ref: PRD/AC-F1.5]`
