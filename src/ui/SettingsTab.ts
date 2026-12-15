@@ -11,8 +11,10 @@
 //   - refresh orchestration (SDD Complex Logic): a NoticeCenter banner change
 //     and every header render (open + each re-render) feed a debounced
 //     update(); the header render re-fetches the async fields (device, Dropbox
-//     account, usage) and only schedules update() when a value changed, so the open →
-//     fetch → update → fetch loop stops after one round. refresh() forces the update().
+//     account, live storage values) and only schedules update() when a value
+//     changed, so the open → fetch → update → fetch loop stops after one round.
+//     refresh() forces the update(); while the tab is hidden it reads the live
+//     values without measuring (spec 007).
 //
 // Sections stay DOM-free and describe rows through SectionHost; the non-input
 // rows are drawn by settings/customRows.ts.
@@ -35,7 +37,7 @@ import type {
 } from './settings/SectionHost';
 import { DefinitionBuilderHost, guardWrite, type InputFieldSpec } from './settings/DefinitionBuilderHost';
 import { customRowRenderers } from './settings/customRows';
-import type { SettingsContext } from './settings/context';
+import type { LiveValues, SettingsContext, UsageReading } from './settings/context';
 import type { Logger } from '../infra/Logger';
 import { renderBackupSchedule } from './settings/sections/BackupSchedule';
 import { renderRetention } from './settings/sections/Retention';
@@ -84,7 +86,7 @@ export interface ArchivistSettingTabDeps {
 interface AsyncFields {
   designated: boolean;
   email: string | null;
-  used: number;
+  live: LiveValues;
 }
 
 export class ArchivistSettingTab extends PluginSettingTab {
@@ -228,7 +230,7 @@ export class ArchivistSettingTab extends PluginSettingTab {
     const writesAtStart = this.designatedWrites;
     let changed = false;
     try {
-      const fetched = await this.fetchAsyncFields();
+      const fetched = await this.fetchAsyncFields(force);
       changed = this.applyFetched(fetched, writesAtStart !== this.designatedWrites);
     } catch (err) {
       this.deps.logger.warn('settings_refresh_failed', {
@@ -239,14 +241,25 @@ export class ArchivistSettingTab extends PluginSettingTab {
   }
 
   /** Each fetch falls back to the cached ctx value when it rejects. */
-  private async fetchAsyncFields(): Promise<AsyncFields> {
+  private async fetchAsyncFields(force: boolean): Promise<AsyncFields> {
     const ctx = this.deps.context;
-    const [designated, email, used] = await Promise.all([
+    const [designated, email, live] = await Promise.all([
       ctx.device.isDesignated().catch(() => ctx.deviceDesignated),
       ctx.dropbox.getAccountEmail().catch(() => ctx.dropboxAccountEmail),
-      ctx.dropbox.getUsedBytes().catch(() => ctx.dropboxUsedBytes),
+      this.fetchLiveValues(force),
     ]);
-    return { designated, email, used };
+    return { designated, email, live };
+  }
+
+  /**
+   * A header render (tab shown) may measure. A forced refresh — e.g. after a
+   * backup — measures only while the tab is shown; a hidden tab reads the
+   * cached snapshot, so closed settings cause no Dropbox listing (spec 007).
+   */
+  private fetchLiveValues(force: boolean): Promise<LiveValues> {
+    const ctx = this.deps.context;
+    if (force && !this.containerEl.isShown()) return Promise.resolve(ctx.live.current());
+    return ctx.live.fetch().catch(() => ctx.liveValues);
   }
 
   /**
@@ -260,12 +273,22 @@ export class ArchivistSettingTab extends PluginSettingTab {
     const changed =
       ctx.deviceDesignated !== designated ||
       ctx.dropboxAccountEmail !== f.email ||
-      ctx.dropboxUsedBytes !== f.used;
+      liveValuesChanged(ctx.liveValues, f.live);
     ctx.deviceDesignated = designated;
     ctx.dropboxAccountEmail = f.email;
-    ctx.dropboxUsedBytes = f.used;
+    ctx.liveValues = f.live;
     return changed;
   }
+}
+
+/** Changed when the usage state, bytes or `measured_at` differ, or the profile is another object. */
+function liveValuesChanged(before: LiveValues, after: LiveValues): boolean {
+  return before.profile !== after.profile || !sameUsage(before.usage, after.usage);
+}
+
+function sameUsage(a: UsageReading, b: UsageReading): boolean {
+  if (a.state !== 'measured' || b.state !== 'measured') return a.state === b.state;
+  return a.bytes === b.bytes && a.measured_at === b.measured_at;
 }
 
 /** Header identity from the manifest; drops any `<email>` suffix from the author. */

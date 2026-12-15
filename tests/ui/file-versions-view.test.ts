@@ -45,7 +45,7 @@ import type { ManifestSource } from '../../src/services/ManifestCache';
 import { HistoryLoader, type HistorySource } from '../../src/services/HistoryLoader';
 import type { RowSelection } from '../../src/ui/rowSelection';
 import { ChainError } from '../../src/model/Errors';
-import { formatBytes } from '../../src/ui/FileHistoryModal';
+import { formatBytes } from '../../src/util/format';
 import { S } from '../../src/ui/strings';
 import { formatSnapshotTimestamp } from '../../src/ui/format';
 import * as ModalMock from '../../src/ui/ConfirmRestoreModal';

@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: Settings tab and Retention rows"
-status: pending
+status: completed
 version: "1.0"
 phase: 3
 ---
@@ -36,15 +36,15 @@ phase: 3
 
 Makes the settings tab carry live values and render the usage row, the warning and the estimate from them.
 
-- [ ] **T3.1 Context and tab carry `LiveValues`** `[activity: frontend-ui]`
+- [x] **T3.1 Context and tab carry `LiveValues`** `[activity: frontend-ui]`
 
   1. Prime: async-field pattern and race guard `[ref: SDD/Pattern Documentation]` `[ref: SDD/Runtime View; Primary Flow]`
-  2. Test (update `tests/ui/settings-tab.test.ts` and the shared fakes): the header-triggered fetch calls `live.fetch()` and writes `ctx.liveValues`; a changed reading (state, bytes, `measured_at`, `stale`, profile identity) schedules one `update()`, an unchanged one none; a rejecting `live.fetch` keeps the cached `liveValues` (existing per-field fallback); a forced `refresh()` while the tab is hidden (`containerEl.isShown()` false) reads `live.current()` and starts no measurement; the tab closed before `live.fetch` resolves → no throw, and the next open shows the measured value without a new probe call; designated-toggle race tests still pass unchanged; an input row's `Setting` survives an update triggered by a late measurement (key stability) `[ref: PRD/AC-F1.4]` `[ref: PRD/AC-F1.5]`
+  2. Test (update `tests/ui/settings-tab.test.ts` and the shared fakes): the header-triggered fetch calls `live.fetch()` and writes `ctx.liveValues`; a changed reading (state, bytes, `measured_at`, profile identity) schedules one `update()`, an unchanged one none; a rejecting `live.fetch` keeps the cached `liveValues` (existing per-field fallback); a forced `refresh()` while the tab is hidden (`containerEl.isShown()` false) reads `live.current()` and starts no measurement; the tab closed before `live.fetch` resolves → no throw, and the next open shows the measured value without a new probe call; designated-toggle race tests still pass unchanged; an input row's `Setting` survives an update triggered by a late measurement (key stability) `[ref: PRD/AC-F1.4]` `[ref: PRD/AC-F1.5]`
   3. Implement: Update `SettingsContext` in `src/ui/settings/context.ts` per SDD (remove `dropboxUsedBytes`, `dropbox.getUsedBytes`, `getRetentionProfile`; add `liveValues`, `live`); update `AsyncFields`, `fetchAsyncFields`, `applyFetched` in `src/ui/SettingsTab.ts` (change detection on state, bytes, `measured_at`, profile identity; visibility check per SDD gotcha); update every settings test fake to the new members (shared helper where one exists). `main.ts` gets a temporary context member set that type-checks (real wiring in T4.1).
   4. Validate: All settings tests pass; lint clean; types check.
   5. Success: Live values reach the renderers without I/O on the render path `[ref: SDD/Quality Requirements]`
 
-- [ ] **T3.2 Retention section: usage row, warning, estimate** `[activity: frontend-ui]`
+- [x] **T3.2 Retention section: usage row, warning, estimate** `[activity: frontend-ui]`
 
   1. Prime: row texts and layout `[ref: SDD/User Interface & UX]`; spec 002 banner EARS (`docs/XDD/specs/002-declarative-settings/solution.md:784`)
   2. Test (update `tests/ui/settings-retention.test.ts`, `settings-tab.integration.test.ts` labels):
@@ -58,6 +58,6 @@ Makes the settings tab carry live values and render the usage row, the warning a
   4. Validate: Unit + integration settings tests pass; lint clean (obsidianmd sentence-case rule); types check.
   5. Success: Retention section matches the SDD UI table in every state `[ref: SDD/User Interface & UX]`; editing shows no delay (pure, sync recompute) `[ref: PRD/AC-F3.7]`
 
-- [ ] **T3.3 Phase Validation** `[activity: validate]`
+- [x] **T3.3 Phase Validation** `[activity: validate]`
 
   - Run all settings tests, `npm run lint`, `npx tsc --noEmit -p .`, `npm test`. Check every SDD "Usage row" and "Storage warning" EARS criterion against a test.

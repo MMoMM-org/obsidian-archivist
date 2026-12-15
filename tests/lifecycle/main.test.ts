@@ -14,6 +14,7 @@ import { RetentionService, type RetentionResult } from '../../src/services/Reten
 import { RepairService } from '../../src/services/RepairService';
 import { MaintenanceScheduler } from '../../src/services/MaintenanceScheduler';
 import type { BackupRunResult } from '../../src/services/BackupService';
+import { StorageProbe } from '../../src/services/StorageProbe';
 
 describe('ArchivistPlugin lifecycle', () => {
   let app: App;
@@ -471,6 +472,8 @@ describe('ArchivistPlugin lifecycle', () => {
         return { access_token: 'new', refresh_token: 'new-r', access_token_expires_at: '2027-01-01T00:00:00.000Z', dropbox_account_email: '' };
       });
       vi.spyOn(OAuthConnectFlow.prototype, 'fetchAccountEmail').mockResolvedValue(newEmail);
+      // The open settings tab re-measures after a (re)connect (spec 007); keep Dropbox out of it.
+      vi.spyOn(StorageProbe.prototype, 'measure').mockRejectedValue(new Error('offline'));
       await plugin._protocolHandlers.get('archivist-oauth')?.({ action: 'archivist-oauth', code: 'c', state: 's' });
       return clearAll;
     }

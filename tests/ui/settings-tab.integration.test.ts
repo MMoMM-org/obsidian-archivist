@@ -28,7 +28,7 @@ import type {
 import { Setting, _reconcileRenderRow, type MockEl } from '../fixtures/obsidian-mock';
 import { ArchivistSettingTab } from '../../src/ui/SettingsTab';
 import type { NoticeCenter, PersistentBanner } from '../../src/ui/NoticeCenter';
-import type { SettingsContext } from '../../src/ui/settings/context';
+import type { LiveValues, RetentionProfile, SettingsContext } from '../../src/ui/settings/context';
 import { PluginStore } from '../../src/infra/PluginStore';
 import {
   CHAIN_LIMIT_DEFAULT,
@@ -37,6 +37,7 @@ import {
   type PluginSettings,
 } from '../../src/model/Settings';
 import { S } from '../../src/ui/strings';
+import { measuredLive, staticLive, UNMEASURED } from '../fixtures/settings-live';
 
 const GB = 1024 * 1024 * 1024;
 const FIXTURE_PATH = resolve(
@@ -107,6 +108,13 @@ interface IntegrationOptions {
   banners?: PersistentBanner[];
 }
 
+const PROFILE: RetentionProfile = { vault_bytes: 2 * GB, snapshots_per_day: 40, churn_bytes_per_day: 0, full_manifest_bytes: 0, inc_manifest_bytes: 0, fixed_bytes: 0, history_days: 7 };
+
+/** Measured usage with a profile; no usage given → `unmeasured`, profile kept. */
+function liveOf(usedBytes: number | undefined): LiveValues {
+  return usedBytes === undefined ? { ...UNMEASURED, profile: PROFILE } : measuredLive(usedBytes, PROFILE);
+}
+
 async function bootFromFixture(opts: IntegrationOptions = {}): Promise<IntegrationHarness> {
   // loadData/saveData serialise through JSON like Obsidian's data.json does.
   let onDisk = JSON.stringify(readFixture());
@@ -160,7 +168,6 @@ async function bootFromFixture(opts: IntegrationOptions = {}): Promise<Integrati
     },
     deviceDesignated: true,
     dropboxAccountEmail: null,
-    dropboxUsedBytes: opts.usedBytes ?? 0,
     device: {
       isDesignated: async () => true,
       takeOwnership: () => {
@@ -175,10 +182,9 @@ async function bootFromFixture(opts: IntegrationOptions = {}): Promise<Integrati
     dropbox: {
       getAccountEmail: async () => email,
       disconnect: async () => {},
-      getUsedBytes: async () => opts.usedBytes ?? 0,
     },
     oauth: { isConnected: async () => email !== null, beginAuth: async () => {} },
-    getRetentionProfile: () => ({ vault_bytes: 2 * GB, avg_edits_per_day: 40 }),
+    ...staticLive(liveOf(opts.usedBytes)),
     estimateRetention: () => ({ snapshots: 123, gb: 4.5 }),
     confirm: async () => true,
     manifestCache: { clear: async () => {} },
@@ -439,9 +445,10 @@ describe('ArchivistSettingTab from a 0.11.x data.json — structure', () => {
     const retentionStatics = itemsOf(groupByHeading(h.tab, S.SETTINGS_SECTION_RETENTION)).filter((d) =>
       d.name.startsWith('static:'),
     );
-    expect(retentionStatics).toHaveLength(1);
-    expect(renderedStaticText(retentionStatics[0])).toContain('Estimate: ~123 snapshots kept, ~4.5 GB');
-    expect(retentionStatics[0].searchable).toBe(false);
+    expect(retentionStatics.map((d) => d.name)).toEqual(['static:Retention:0', 'static:Retention:1']);
+    expect(renderedStaticText(retentionStatics[0])).toMatch(/^Storage in use: 50\.0 GB of 50 GB \(100 %\), measured /);
+    expect(renderedStaticText(retentionStatics[1])).toContain('Estimate: about 123 snapshots kept, about 4.5 GB.');
+    for (const row of retentionStatics) expect(row.searchable).toBe(false);
   });
 
   it('keeps the cache-clear, Account and documentation-link rows as the only searchable non-input rows', async () => {
@@ -492,6 +499,34 @@ describe('ArchivistSettingTab from a 0.11.x data.json — structure', () => {
   it('omits the STORAGE banner with usage just below the stored threshold', async () => {
     const h = await bootFromFixture({ usedBytes: 45 * GB - 1 });
     expect(allRows(h.tab).map((d) => d.name)).not.toContain('banner:STORAGE');
+  });
+
+  it('drops the STORAGE banner on the next build after the cap is raised, without a live fetch', async () => {
+    const h = await bootFromFixture({ usedBytes: 45 * GB });
+    const fetch = vi.spyOn(h.ctx.live, 'fetch');
+    expect(allRows(h.tab).map((d) => d.name)).toContain('banner:STORAGE');
+
+    await h.tab.setControlValue('retention.storage_hard_limit_gb', 75);
+
+    expect(allRows(h.tab).map((d) => d.name)).not.toContain('banner:STORAGE');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['retention.daily_days', 60],
+    ['schedule.full_cadence', 'monthly'],
+  ])('re-estimates retention on the next build after %s changes, without a live fetch', async (key, value) => {
+    const h = await bootFromFixture();
+    const fetch = vi.spyOn(h.ctx.live, 'fetch');
+    const estimate = vi.spyOn(h.ctx, 'estimateRetention');
+    h.tab.getSettingDefinitions();
+
+    await h.tab.setControlValue(key, value);
+    h.tab.getSettingDefinitions();
+
+    const lastSettings = estimate.mock.calls.at(-1)?.[1];
+    expect(at(lastSettings, key)).toEqual(value);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 

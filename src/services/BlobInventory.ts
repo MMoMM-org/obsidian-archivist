@@ -41,7 +41,7 @@ export interface StoredBlob {
 }
 
 /** Blob names are lowercase sha256 hex, as `contentPath` writes them. */
-const BLOB_NAME = /^[0-9a-f]{64}$/;
+export const BLOB_NAME = /^[0-9a-f]{64}$/;
 
 /**
  * Every hash a snapshot in the index references: the full set of each FULL

@@ -491,11 +491,14 @@ type MockContainerEl = {
   empty: () => void;
   createEl: (...args: unknown[]) => unknown;
   createDiv: (...args: unknown[]) => unknown;
+  /** Test switch for isShown(); true by default (an open settings tab). */
+  _shown: boolean;
+  isShown: () => boolean;
 };
 
 function makeMockContainerEl(): MockContainerEl {
   const classes: string[] = [];
-  return {
+  const el: MockContainerEl = {
     _classes: classes,
     addClass: (...cls: string[]): void => {
       for (const c of cls) if (classes.indexOf(c) === -1) classes.push(c);
@@ -503,7 +506,10 @@ function makeMockContainerEl(): MockContainerEl {
     empty: (): void => {},
     createEl: (): unknown => ({ createEl: (): unknown => ({}), createSpan: (): unknown => ({}) }),
     createDiv: (): unknown => ({ createEl: (): unknown => ({}), createSpan: (): unknown => ({}) }),
+    _shown: true,
+    isShown: (): boolean => el._shown,
   };
+  return el;
 }
 
 function readDotted(root: unknown, key: string): unknown {

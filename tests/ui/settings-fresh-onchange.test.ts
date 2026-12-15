@@ -16,6 +16,7 @@ import type { SectionHost, FieldSpec } from '../../src/ui/settings/SectionHost';
 import type { SettingsContext } from '../../src/ui/settings/context';
 import { RecordingSectionHost } from '../fixtures/recording-section-host';
 import { DEFAULT_SETTINGS, type PluginSettings } from '../../src/model/Settings';
+import { staticLive } from '../fixtures/settings-live';
 
 type Render = (host: SectionHost, ctx: SettingsContext) => void;
 
@@ -28,7 +29,6 @@ function makeLiveCtx(): SettingsContext {
     },
     deviceDesignated: true,
     dropboxAccountEmail: null,
-    dropboxUsedBytes: 0,
     device: {
       isDesignated: async () => true,
       takeOwnership: async () => {},
@@ -37,10 +37,9 @@ function makeLiveCtx(): SettingsContext {
     dropbox: {
       getAccountEmail: async () => null,
       disconnect: async () => {},
-      getUsedBytes: async () => 0,
     },
     oauth: { isConnected: async () => false, beginAuth: async () => {} },
-    getRetentionProfile: () => ({ vault_bytes: 0, avg_edits_per_day: 0 }),
+    ...staticLive(),
     estimateRetention: () => ({ snapshots: 0, gb: 0 }),
     confirm: async () => true,
     manifestCache: { clear: async () => {} },

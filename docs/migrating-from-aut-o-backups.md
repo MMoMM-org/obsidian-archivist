@@ -19,7 +19,7 @@ Aut-O-Backups enabled.
 | **Per-file restore** | Copy a file out of the latest backup folder | Backup Browser and **Show history of current file** |
 | **Recovery without the plugin** | Plain copies on Dropbox: open the folder | Standalone Node CLI (`scripts/restore.mjs`) rebuilds any snapshot from a local Dropbox folder, see [Usage](usage.md) |
 | **Storage growth** | Backup count × vault size | Grows with new unique content, bounded by retention |
-| **Left unattended** | Fills the Dropbox account | Retention prunes old snapshots; backups pause at the storage limit |
+| **Left unattended** | Fills the Dropbox account | Retention prunes old snapshots; settings warn as usage nears the storage limit |
 
 ## Switching
 

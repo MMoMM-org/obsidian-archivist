@@ -1,21 +1,35 @@
-// estimator — pure storage-projection for the Retention settings UI (T7.8).
+// estimator — pure storage projection for the Retention settings UI (T7.8; spec 007 ADR-2).
 //
 // Purpose: help the user reason about retention tiers BEFORE they commit to
-// them. Takes a profile (vault size, recent edit rate) and the desired
-// retention settings, returns a projected snapshot count and storage GB.
+// them. Takes the measured history profile (see `historyProfile`) and the
+// desired retention settings, returns a projected snapshot count and storage.
 //
-// This is a rough model, not a planner. Production behaviour is governed by
-// `evaluator.ts` (the real retention algorithm). The estimator exists so a
-// user who lowers "monthly years" from 3 to 1 sees the change immediately —
-// it is NOT a promise of exact behaviour.
+// Storage model: Dropbox storage is content-addressed — a blob is stored once
+// no matter how many snapshots reference it. So the current vault content is
+// charged ONCE, plus the older versions that retained snapshots keep alive
+// (churn per day × the days whose changes stay pinned), plus the manifests
+// (FULL manifests list every file, INC manifests only the changes), plus the
+// fixed root files (snapshot index, HEAD, vault meta).
+//
+// Count model: sum of the per-tier windows plus a full count driven by the
+// cadence, floored at `always_keep_n`. The full-count term overcounts kept
+// FULLs (known debt, spec 007 SDD).
+//
+// Calibration: MONTHLY_PIN_DAYS, the 2-events/hour cap and the full-count
+// term are heuristics, calibrated against the Privat-Test vault after
+// release. This is a rough model, not a planner: production behaviour is
+// governed by `evaluator.ts`.
 
 import type { PluginSettings } from '../../model/Settings';
 import type { RetentionProfile, RetentionEstimate } from '../../ui/settings/context';
 
-// Heuristic: assume one incremental per tracked "edit day" produces a
-// snapshot. Fulls are one per cadence period. The estimator rolls both up
-// into a single snapshot count.
 const GB_DIVISOR = 1024 * 1024 * 1024;
+
+/** Days of churn a kept monthly snapshot pins (calibration constant). */
+const MONTHLY_PIN_DAYS = 1;
+
+/** Upper bound on snapshots per hour the recent/never-prune tiers can keep. */
+const MAX_EVENTS_PER_HOUR = 2;
 
 const CADENCE_PER_YEAR: Record<PluginSettings['schedule']['full_cadence'], number> = {
   weekly: 52,
@@ -29,40 +43,37 @@ export function estimateRetention(
 ): RetentionEstimate {
   const { retention, schedule } = settings;
 
-  // Snapshot count projection: sum of the per-tier windows.
-  //   recent high-frequency: 24 edits/day (capped) × window / 24  ≈ roughly 1 per 2h
-  //   never-prune: up to 1 snapshot per ~30 min of edit activity
-  //   daily: 1 per day
-  //   monthly: 1 per month
-  //   plus full-count projection driven by cadence.
   const recentHours = Math.max(0, retention.recent_hours);
   const neverPruneDays = Math.max(0, retention.never_prune_window_days);
   const dailyDays = Math.max(0, retention.daily_days);
   const monthlyYears = Math.max(0, retention.monthly_years);
+  const alwaysKeepN = Math.max(0, retention.always_keep_n);
 
-  // Assume ~one incremental per 30 min of edit activity. Cap by the profile
-  // edit-rate so a quiet vault doesn't over-project.
-  const editEventsPerHour = Math.min(2, Math.max(0, profile.avg_edits_per_day / 24));
+  // Measured snapshot rate, capped so a very busy vault doesn't over-project.
+  const eventsPerHour = Math.min(MAX_EVENTS_PER_HOUR, Math.max(0, profile.snapshots_per_day / 24));
 
-  const recentSnaps = Math.round(recentHours * editEventsPerHour);
-  const neverPruneSnaps = Math.round(neverPruneDays * 24 * editEventsPerHour);
+  const recentSnaps = Math.round(recentHours * eventsPerHour);
+  const neverPruneSnaps = Math.round(neverPruneDays * 24 * eventsPerHour);
   const dailySnaps = dailyDays;
   const monthlySnaps = monthlyYears * 12;
 
-  // Full-backup count across the retention window (years worth).
   const windowYears = monthlyYears + dailyDays / 365 + neverPruneDays / 365;
   const fullCount = Math.ceil(windowYears * CADENCE_PER_YEAR[schedule.full_cadence]);
 
-  const snapshots = recentSnaps + neverPruneSnaps + dailySnaps + monthlySnaps + fullCount;
+  const snapshots = Math.max(
+    alwaysKeepN,
+    recentSnaps + neverPruneSnaps + dailySnaps + monthlySnaps + fullCount,
+  );
 
-  // Storage projection:
-  //   fulls ≈ vault size
-  //   incrementals ≈ ~0.5% of vault size (dedup + content-addressed)
-  //   metadata ≈ ~100 KB per snapshot
-  const fullBytes = fullCount * profile.vault_bytes;
-  const incBytes = (snapshots - fullCount) * profile.vault_bytes * 0.005;
-  const metadataBytes = snapshots * 100 * 1024;
-  const totalBytes = fullBytes + incBytes + metadataBytes;
+  const retainedChangeDays = neverPruneDays + dailyDays + 12 * monthlyYears * MONTHLY_PIN_DAYS;
+  const totalBytes =
+    profile.vault_bytes // current content, stored once (content-addressed)
+    + profile.churn_bytes_per_day * retainedChangeDays // older versions kept alive by retained snapshots
+    // FULL manifests list every file; charged at least an INC's size so a growing
+    // window that turns INCs into FULLs under the keep-N floor never lowers bytes (PRD F3.3).
+    + fullCount * Math.max(profile.full_manifest_bytes, profile.inc_manifest_bytes)
+    + (snapshots - fullCount) * profile.inc_manifest_bytes
+    + profile.fixed_bytes; // snapshot index, HEAD, vault meta (measured)
 
   return {
     snapshots,

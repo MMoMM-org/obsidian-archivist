@@ -1,135 +1,179 @@
-// StorageProbe — estimates Archivist's storage footprint on Dropbox.
+// StorageProbe — one stateless measurement of this vault's folder on Dropbox.
 //
-// Design (T6.5 / Phase 6):
-//   - Calls listFolder with { recursive: true } on the archivist root.
-//   - Sums .size of all file-tagged entries; skips folders, deleted, and
-//     entries with no numeric size (logs a warning per missing entry).
-//   - Result is cached in-memory for cacheTtlMs (default 15 minutes).
-//   - Banner thresholds from RetentionSettings:
-//       ≥ storage_warn_at_percent → 'warn'
-//       ≥ 100% of limit → 'exceeded'
-//       otherwise → 'ok'
-//   - Consumers: SettingsTab (Phase 10) and RibbonIcon (Phase 7).
+// Why it exists: a single recursive listing of the vault folder answers both
+// "how much does the backup use?" and "what does the backup history look
+// like?" (snapshot times/types, manifest sizes, blob upload times), so the
+// settings tab never needs an extra request or a snapshot-index download
+// (spec 007 ADR-1). The probe holds no state — caching, single flight,
+// invalidation and logging live in SettingsLiveValues (ADR-3).
 //
-// References: PRD/F2 AC-5; SDD/Acceptance Criteria — storage_warn; plan phase-6.md T6.5.
+// Consumers: SettingsLiveValues (spec 007). RibbonIcon does not consume it
+// (#204). `percentOfCap` is the shared warning-threshold arithmetic for the
+// storage banner and the measurement log.
+//
+// No logger: malformed entries are counted in `skipped_entries`, never
+// logged, so no vault path leaves this module.
+//
+// References: SDD 007 Internal API Changes, Application Data Models,
+// Complex Logic (summarize listing), Error Handling.
 
-import type { DropboxClient } from '../infra/DropboxClient';
-import type { Logger } from '../infra/Logger';
-import type { PluginSettings } from '../model/Settings';
-import { vaultRoot } from '../util/paths';
+import type { DropboxClient, ListFolderEntry } from '../infra/DropboxClient';
+import { PathError } from '../model/Errors';
+import type { RetentionSettings } from '../model/Settings';
+import { SNAPSHOT_ID_RE, vaultRoot } from '../util/paths';
+import { epochMsFromSnapshotId } from '../util/time';
+import { BLOB_NAME } from './BlobInventory';
 
-// ---------------------------------------------------------------------------
-// Public surface
-// ---------------------------------------------------------------------------
+export interface SnapshotFact {
+  id: string;
+  type: 'full' | 'inc';
+  created_ms: number;
+  manifest_bytes: number;
+  committed_ms: number;
+}
 
-export interface StorageUsageReport {
+export interface BlobUpload {
+  bytes: number;
+  uploaded_ms: number;
+}
+
+export interface StorageListingSummary {
+  /** Σ size of all file entries under the vault folder. */
   total_bytes: number;
-  limit_bytes: number;
-  percent_used: number;     // 0..100+
-  banner: 'ok' | 'warn' | 'exceeded';
-  measured_at: string;      // ISO-8601 from the measurement, not the cache hit
+  file_count: number;
+  /** List pages of the successful attempt. */
+  requests: number;
+  duration_ms: number;
+  /** Epoch ms. */
+  measured_at: number;
+  /** Files without a usable size / server_modified, or non-matching names under snapshots/ or content/. */
+  skipped_entries: number;
+  /** Σ size of files outside snapshots/ and content/ (HEAD, snapshot_index, vault_meta, …). */
+  root_bytes: number;
+  snapshots: SnapshotFact[];
+  blob_uploads: BlobUpload[];
 }
 
-export interface PluginStoreLike {
-  loadSettings(): Promise<PluginSettings>;
+const BYTES_PER_GIB = 1024 * 1024 * 1024;
+const MANIFEST_SUFFIX = '.json';
+
+/**
+ * Percent of the storage hard limit that `bytes` uses; `null` when the cap or
+ * the warning percentage is 0 (unreachable from the UI, guards a hand-edited
+ * data.json).
+ */
+export function percentOfCap(bytes: number, retention: RetentionSettings): number | null {
+  const { storage_hard_limit_gb, storage_warn_at_percent } = retention;
+  if (storage_hard_limit_gb === 0 || storage_warn_at_percent === 0) return null;
+  return (bytes / (storage_hard_limit_gb * BYTES_PER_GIB)) * 100;
 }
-
-const DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
-const BYTES_PER_GB = 1024 * 1024 * 1024;
-
-interface CachedReport {
-  report: StorageUsageReport;
-  measured_at_ms: number;
-}
-
-// ---------------------------------------------------------------------------
-// StorageProbe
-// ---------------------------------------------------------------------------
 
 export class StorageProbe {
-  private readonly dropbox: DropboxClient;
-  private readonly pluginStore: PluginStoreLike;
+  private readonly dropbox: Pick<DropboxClient, 'listFolderMeasured'>;
   private readonly vaultPrefix: string;
-  private readonly logger: Logger;
   private readonly now: () => Date;
-  private readonly cacheTtlMs: number;
-  private cache: CachedReport | null = null;
 
   constructor(deps: {
-    dropbox: DropboxClient;
-    pluginStore: PluginStoreLike;
+    dropbox: Pick<DropboxClient, 'listFolderMeasured'>;
     vaultPrefix: string;
-    logger: Logger;
     now?: () => Date;
-    cacheTtlMs?: number;
   }) {
     this.dropbox = deps.dropbox;
-    this.pluginStore = deps.pluginStore;
     this.vaultPrefix = deps.vaultPrefix;
-    this.logger = deps.logger;
     this.now = deps.now ?? (() => new Date());
-    this.cacheTtlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
   }
 
-  async estimateUsage(opts?: { force?: boolean }): Promise<StorageUsageReport> {
-    if (!opts?.force && this.isCacheValid()) {
-      return this.cache!.report;
+  /**
+   * Lists the vault folder and summarizes it. A vault folder that does not
+   * exist yet (connected, never backed up) measures as empty; any other
+   * Dropbox failure propagates for the caller to classify.
+   */
+  async measure(): Promise<StorageListingSummary> {
+    const startedMs = this.now().getTime();
+    let entries: ListFolderEntry[] = [];
+    let requests = 0;
+    try {
+      const listing = await this.dropbox.listFolderMeasured(vaultRoot(this.vaultPrefix), { recursive: true });
+      entries = listing.entries;
+      requests = listing.requests;
+    } catch (err) {
+      if (!(err instanceof PathError && err.code === 'PATH_NOT_FOUND')) throw err;
     }
-
-    const report = await this.measure();
-    this.cache = { report, measured_at_ms: this.now().getTime() };
-    return report;
-  }
-
-  // ---- Private ---------------------------------------------------------------
-
-  private isCacheValid(): boolean {
-    if (!this.cache) return false;
-    const ageMs = this.now().getTime() - this.cache.measured_at_ms;
-    return ageMs < this.cacheTtlMs;
-  }
-
-  private async measure(): Promise<StorageUsageReport> {
-    const settings = await this.pluginStore.loadSettings();
-    const { storage_hard_limit_gb, storage_warn_at_percent } = settings.retention;
-    const limit_bytes = storage_hard_limit_gb * BYTES_PER_GB;
-
-    const root = vaultRoot(this.vaultPrefix);
-    const entries = await this.dropbox.listFolder(root, { recursive: true });
-
-    const total_bytes = this.sumEntries(entries);
-    // limit_bytes === 0 means "unconfigured / unlimited": treat as 0% used so
-    // the banner stays 'ok' and we never emit a spurious warn/exceeded.
-    const percent_used = limit_bytes > 0 ? (total_bytes / limit_bytes) * 100 : 0;
-    const banner = computeBanner(percent_used, storage_warn_at_percent);
-    const measured_at = this.now().toISOString();
-
-    return { total_bytes, limit_bytes, percent_used, banner, measured_at };
-  }
-
-  private sumEntries(entries: Awaited<ReturnType<DropboxClient['listFolder']>>): number {
-    let total = 0;
-    for (const entry of entries) {
-      if (entry.tag !== 'file') continue;
-      if (typeof entry.size === 'number') {
-        total += entry.size;
-      } else {
-        this.logger.warn('storage_probe_missing_size', { path: entry.path });
-      }
-    }
-    return total;
+    const measuredAt = this.now().getTime();
+    const summary = summarize(entries, this.vaultPrefix.toLowerCase(), measuredAt);
+    summary.requests = requests;
+    summary.duration_ms = Math.max(0, measuredAt - startedMs);
+    return summary;
   }
 }
 
-// ---------------------------------------------------------------------------
-// Pure helpers
-// ---------------------------------------------------------------------------
+/** Steps 0–5 of the SDD "summarize listing" algorithm. */
+function summarize(entries: ListFolderEntry[], root: string, measuredAt: number): StorageListingSummary {
+  const summary: StorageListingSummary = {
+    total_bytes: 0,
+    file_count: 0,
+    requests: 0,
+    duration_ms: 0,
+    measured_at: measuredAt,
+    skipped_entries: 0,
+    root_bytes: 0,
+    snapshots: [],
+    blob_uploads: [],
+  };
 
-function computeBanner(
-  percentUsed: number,
-  warnAtPercent: number,
-): StorageUsageReport['banner'] {
-  if (percentUsed >= 100) return 'exceeded';
-  if (percentUsed >= warnAtPercent) return 'warn';
-  return 'ok';
+  for (const entry of entries) {
+    if (entry.tag !== 'file') continue;
+    // path_display carries a leading '/' and the user's capitalization.
+    // Folder names are compared lower-cased; file names keep their case
+    // (snapshot ids contain an upper-case 'T').
+    const segments = entry.path.replace(/^\/+/, '').split('/');
+    if (segments.length < 2 || segments[0].toLowerCase() !== root) continue;
+
+    const size = entry.size;
+    if (typeof size !== 'number' || !Number.isFinite(size)) {
+      summary.skipped_entries++;
+      continue;
+    }
+    summary.total_bytes += size;
+    summary.file_count++;
+
+    const area = segments.length > 2 ? segments[1].toLowerCase() : '';
+    const name = segments[segments.length - 1];
+
+    if (area === 'snapshots') {
+      const id = name.endsWith(MANIFEST_SUFFIX) ? name.slice(0, -MANIFEST_SUFFIX.length) : '';
+      const match = segments.length === 3 ? SNAPSHOT_ID_RE.exec(id) : null;
+      const createdMs = match ? epochMsFromSnapshotId(id) : null;
+      const committedMs = serverModifiedMs(entry, measuredAt);
+      if (!match || createdMs === null || committedMs === null) {
+        summary.skipped_entries++;
+        continue;
+      }
+      summary.snapshots.push({
+        id,
+        type: match[1] as 'full' | 'inc',
+        created_ms: createdMs,
+        manifest_bytes: size,
+        committed_ms: committedMs,
+      });
+    } else if (area === 'content') {
+      const uploadedMs = serverModifiedMs(entry, measuredAt);
+      if (!BLOB_NAME.test(name) || uploadedMs === null) {
+        summary.skipped_entries++;
+        continue;
+      }
+      summary.blob_uploads.push({ bytes: size, uploaded_ms: uploadedMs });
+    } else {
+      summary.root_bytes += size;
+    }
+  }
+
+  return summary;
+}
+
+/** server_modified as epoch ms, clamped to `measuredAt`; null when missing or unparseable. */
+function serverModifiedMs(entry: ListFolderEntry, measuredAt: number): number | null {
+  if (entry.server_modified === undefined) return null;
+  const ms = Date.parse(entry.server_modified);
+  return Number.isNaN(ms) ? null : Math.min(ms, measuredAt);
 }

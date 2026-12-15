@@ -347,7 +347,8 @@ SettingsLiveValues (NEW):
     loadVaultStats: () => Promise<VaultStats | null>,   # vaultStatsOf(await PluginStore.loadIndex()); null when no/corrupt index
     getRetention: () => RetentionSettings,         # for percent_of_cap in the log
     connected: boolean,                            # initial state from tokens at onload
-    logger: Logger, now?: () => number, ttlMs?: number   # ttlMs default 15 min
+    logger: Logger, now?: () => number, ttlMs?: number,  # ttlMs default 15 min
+    failureBackoffMs?: number                      # default FAILURE_BACKOFF_MS (60 s); test seam
   })
   current(): LiveValues                            # sync, no I/O
   refresh(): Promise<LiveValues>                   # never rejects; TTL-gated; the logged trigger is derived:
@@ -363,6 +364,7 @@ SettingsContext (MODIFIED):
   + live: { fetch(): Promise<LiveValues>, current(): LiveValues }
                                                   # fetch: header-render fetch while the tab is shown;
                                                   # current: forced refresh() while the tab is hidden (no measurement)
+  + now?: () => number                            # optional clock for the "measured <age>" text; default Date.now() (test seam)
   ~ estimateRetention(profile: RetentionProfile, settings: PluginSettings): RetentionEstimate   # profile now the new shape
 ```
 
@@ -376,7 +378,7 @@ ENTITY: StorageListingSummary (NEW, StorageProbe.ts)
     requests: number             # list pages of the successful attempt
     duration_ms: number
     measured_at: number          # epoch ms
-    skipped_entries: number      # files without a usable size / server_modified, or non-blob names under content/
+    skipped_entries: number      # files without a usable size / server_modified, non-matching names under snapshots/, or non-blob names under content/
     root_bytes: number           # Σ size of files outside snapshots/ and content/ (HEAD, snapshot_index, vault_meta, …)
     snapshots: Array<{ id: string, type: 'full'|'inc', created_ms: number, manifest_bytes: number, committed_ms: number }>
                                  # entries under snapshots/ whose name matches SNAPSHOT_ID_RE + '.json';
@@ -469,7 +471,8 @@ const retainedChangeDays = r.never_prune_window_days + r.daily_days + 12 * r.mon
 const bytes =
   p.vault_bytes                                   // current content, stored once (content-addressed)
   + p.churn_bytes_per_day * retainedChangeDays    // older versions kept alive by retained snapshots
-  + fullCount * p.full_manifest_bytes             // FULL manifests list every file
+  + fullCount * Math.max(p.full_manifest_bytes, p.inc_manifest_bytes)   // FULL manifests list every file;
+                                                  // max() keeps bytes monotonic when the always_keep_n floor binds
   + (snapshots - fullCount) * p.inc_manifest_bytes
   + p.fixed_bytes;                                 // snapshot index, HEAD, vault meta (measured)
 ```
@@ -623,7 +626,7 @@ sequenceDiagram
 ### Error Handling
 
 - **Not connected** (`dropboxProxy` throws "not yet initialised", or no tokens): state `disconnected`, set at onload from tokens and by `invalidate('disconnected')`; `refresh` makes no call.
-- **Network / 5xx**: `DropboxClient` retries (5 attempts); a final failure is caught in `SettingsLiveValues.measure`, logged `storage_measure_failed {trigger, code, ms}`, last good value kept; retried at the next trigger, never in a loop.
+- **Network / 5xx**: `DropboxClient` retries (5 attempts); a final failure is caught in `SettingsLiveValues.measure`, logged `storage_measure_failed {trigger, code, ms}`, last good value kept. After a failure, `refresh()` does not start another measurement for `FAILURE_BACKOFF_MS` (60 s) — the settings tab re-renders on every edit, so without the backoff each keystroke would start a new listing; `invalidate()` (backup, connect, disconnect) clears the backoff. Every step after the probe (percent-of-cap, profile, logging) runs inside the same never-rejecting guard, so `refresh()` cannot reject; an unexpected error there keeps the usage just measured, drops the profile (it may not match the new usage) and logs `settings_live_values_failed {code}`. The log `ms` fields are timed with the injected clock around the probe.
 - **Rate limit (429)**: shared back-off in `DropboxClient`; same handling as above.
 - **Auth revoked** (`AuthError TOKEN_REVOKED`): logged as a failure code; the existing auth banners handle re-connect; `invalidate('connected')` after re-auth resets the state.
 - **Vault folder not created yet** (connected, no backup): `listFolderMeasured` throws `PathError PATH_NOT_FOUND` → the probe returns an empty summary → usage `measured`, 0 B; profile `null`.
@@ -639,10 +642,10 @@ ALGORITHM: summarize listing (StorageProbe.measure)
 INPUT: entries from listFolderMeasured(vaultRoot(prefix), recursive)
 OUTPUT: StorageListingSummary
 
-0. rel = entry.path with the leading '/' removed, lower-cased (as GCService does); root = prefix lower-cased.
-   Only entries with rel starting with root + '/' are considered.
+0. rel = entry.path with the leading '/' removed; folder segments (vault prefix, `snapshots`, `content`) are compared
+   lower-cased (as GCService does), the file name keeps its case. Only entries under root + '/' are considered.
 1. For each entry with tag 'file' and numeric size: total_bytes += size; file_count++.
-2. If rel is <root>/snapshots/<name>.json and <name> matches SNAPSHOT_ID_RE (ids are lower-case already):
+2. If rel is <root>/snapshots/<name>.json and <name> matches SNAPSHOT_ID_RE (case-sensitive: ids contain an upper-case `T`):
      push { id, type (suffix), created_ms = epochMsFromSnapshotId(id), manifest_bytes = size,
             committed_ms = min(parse(server_modified), measured_at) }.
 3. Else if rel is under <root>/content/ and its last segment is 64 hex chars:
@@ -748,6 +751,8 @@ stateDiagram-v2
     unmeasured --> disconnected: disconnected
     unmeasured --> unmeasured: connected
     disconnected --> disconnected: disconnected
+    measured --> measured: backup_succeeded (value kept, forceStale → re-measure)
+    note right of measured: dispose() on unload freezes the state; later results are ignored
 ```
 
 ### System-Wide Patterns
@@ -756,7 +761,7 @@ stateDiagram-v2
 - Error Handling: local — `SettingsLiveValues` never rejects; the tab's existing per-field fallback stays as a second guard.
 - Performance: no I/O in renderers; one listing per trigger; summarizing is O(files) in plain loops (≈ 13 k entries for Privat-Test, well under 10 ms).
 - i18n/L10n: English strings in `strings.ts`, sentence case.
-- Logging/Auditing: `storage_measured {trigger, ms, requests, bytes, files, skipped_entries, percent_of_cap}` (`percent_of_cap` ≥ warn % is the "warning shown" signal for the PRD's business-impact KPI), `storage_measure_failed {trigger, code, ms}`, `retention_profile_computed {vault_bytes, snapshots_per_day, churn_bytes_per_day, history_days}`, `retention_profile_failed {code}`; debug level; no paths, no hashes. A reused value logs none of these.
+- Logging/Auditing: `storage_measured {trigger, ms, requests, bytes, files, skipped_entries, percent_of_cap}` (`percent_of_cap` ≥ warn % is the "warning shown" signal for the PRD's business-impact KPI), `storage_measure_failed {trigger, code, ms}`, `retention_profile_computed {vault_bytes, snapshots_per_day, churn_bytes_per_day, history_days}`, `retention_profile_failed {code}`, `settings_live_values_failed {code}` (unexpected error after the probe — caught by the never-reject guard); debug level; no paths, no hashes. A reused value, or a refresh skipped by the failure backoff, logs none of these.
 
 ### Multi-Component Patterns (if applicable)
 
@@ -766,7 +771,7 @@ Not applicable — single in-process component.
 
 - [x] ADR-1 One listing for usage and history: the recursive `list_folder` that measures usage also yields snapshot times/types, manifest sizes and blob upload times; the vault size comes from the local index.
   - Rationale: no extra request and no ~3 MB snapshot-index download when settings open; the listing is needed for usage anyway.
-  - Trade-offs: churn is inferred from blob upload times. Until 0.17 every FULL re-uploaded all content, so for up to 7 days after updating from an older version a FULL inside the window inflates churn (estimate too high). Whether a re-upload of identical content moves `server_modified` is unverified — see Gotchas.
+  - Trade-offs: churn is inferred from blob upload times. Until 0.17 every FULL re-uploaded all content, so for up to 7 days after updating from an older version a FULL inside the window inflates churn (estimate too high). Probe result (2026-12-15, see Gotchas): an identical re-upload to the same path keeps the existing revision, so `server_modified` does not move and pre-0.17 FULLs do not inflate churn.
   - User confirmed: 2026-12-15
 
 - [x] ADR-2 Storage model for content-addressed storage: bytes = vault once + churn/day × (never-prune days + daily days + 12 × monthly years × `MONTHLY_PIN_DAYS`) + FULL manifests + INC manifests; count ≥ `always_keep_n`; count model otherwise unchanged.
@@ -796,7 +801,7 @@ Not applicable — single in-process component.
 
 ## Quality Requirements
 
-- Performance: opening the settings tab performs no network or disk I/O on the render path; summarizing a 15 k-entry listing < 10 ms (asserted in T1.2); `estimateRetention` < 5 ms (pure arithmetic); at most one listing per 15 minutes while settings are shown, plus one per successful backup while the tab is shown; none while it is hidden.
+- Performance: opening the settings tab performs no network or disk I/O on the render path; summarizing a 15 k-entry listing < 10 ms (target, measured manually — never asserted in `npm test`, per the repo rule that performance checks never gate a build); `estimateRetention` < 5 ms (pure arithmetic); at most one listing per 15 minutes while settings are shown, plus one per successful backup while the tab is shown; none while it is hidden.
 - Usability: no "0" shown for unknown usage; estimate row reacts within the existing 150 ms update debounce; an input being edited keeps its value and focus through background updates.
 - Security: no new scope/host; logs without paths or hashes.
 - Reliability: `SettingsLiveValues.refresh` never rejects; a failure never replaces a good value; results after disconnect/reconnect are discarded.
@@ -848,7 +853,7 @@ Not applicable — single in-process component.
 
 ### Implementation Gotchas
 
-- **Probe before trusting ADR-1's churn signal:** verify on a live/test vault whether re-uploading identical content to the same path changes `server_modified` (Dropbox may return the existing revision). If it does not, pre-0.17 FULLs do not inflate churn at all — either way record the finding in this SDD.
+- **Probe before trusting ADR-1's churn signal:** verify on a live/test vault whether re-uploading identical content to the same path changes `server_modified` (Dropbox may return the existing revision). If it does not, pre-0.17 FULLs do not inflate churn at all — either way record the finding in this SDD. **Finding (2026-12-15, PR #206 live-dropbox run):** `server_modified_moved: false`, `rev_changed: false` — Dropbox returns the existing revision for an identical re-upload, so blob upload times are a clean churn signal. Probe in `tests/live/smoke.test.ts` (`probe: identical re-upload …`).
 - **Snapshot id timezone:** use `epochMsFromSnapshotId` (util/time.ts), not a hand parse; ids are minute-precision.
 - **Path matching:** compare against the lower-cased vault prefix; `normalizeEntry` output decides which path field to use.
 - **Header-triggered fetch runs on every render;** `refresh` must return synchronously-resolved promises when fresh, or every keystroke-triggered `update()` would start work.

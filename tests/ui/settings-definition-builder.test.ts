@@ -16,6 +16,7 @@ import { renderBackupSchedule } from '../../src/ui/settings/sections/BackupSched
 import type { SettingsContext } from '../../src/ui/settings/context';
 import { DEFAULT_SETTINGS } from '../../src/model/Settings';
 import { S } from '../../src/ui/strings';
+import { staticLive } from '../fixtures/settings-live';
 
 const INFO: HeaderInfo = { pluginName: 'Archivist', version: '1.2.3', docsUrl: 'https://x' };
 const FAKE_SETTING = {} as Setting;
@@ -54,15 +55,14 @@ function stubContext(): SettingsContext {
     updateSettings: async () => {},
     deviceDesignated: true,
     dropboxAccountEmail: null,
-    dropboxUsedBytes: 0,
     device: {
       isDesignated: async () => true,
       takeOwnership: async () => {},
       releaseOwnership: async () => {},
     },
-    dropbox: { getAccountEmail: async () => null, disconnect: async () => {}, getUsedBytes: async () => 0 },
+    dropbox: { getAccountEmail: async () => null, disconnect: async () => {} },
     oauth: { isConnected: async () => false, beginAuth: async () => {} },
-    getRetentionProfile: () => ({ vault_bytes: 0, avg_edits_per_day: 0 }),
+    ...staticLive(),
     estimateRetention: () => ({ snapshots: 0, gb: 0 }),
     confirm: async () => true,
     manifestCache: { clear: async () => {} },

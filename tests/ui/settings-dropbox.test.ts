@@ -6,6 +6,7 @@ import { RecordingSectionHost } from '../fixtures/recording-section-host';
 import type { SettingsContext } from '../../src/ui/settings/context';
 import { DEFAULT_SETTINGS } from '../../src/model/Settings';
 import { S } from '../../src/ui/strings';
+import { staticLive } from '../fixtures/settings-live';
 
 interface StubOpts {
   email?: string | null;
@@ -27,7 +28,6 @@ function makeCtx(opts: StubOpts = {}): {
     updateSettings: async () => {},
     deviceDesignated: true,
     dropboxAccountEmail: opts.email ?? null,
-    dropboxUsedBytes: 0,
     device: {
       isDesignated: async () => true,
       takeOwnership: async () => {},
@@ -38,7 +38,6 @@ function makeCtx(opts: StubOpts = {}): {
       disconnect: async () => {
         disconnectCalls += 1;
       },
-      getUsedBytes: async () => 0,
     },
     oauth: {
       isConnected: async () => opts.email !== null,
@@ -46,7 +45,7 @@ function makeCtx(opts: StubOpts = {}): {
         beginAuthCalls += 1;
       },
     },
-    getRetentionProfile: () => ({ vault_bytes: 0, avg_edits_per_day: 0 }),
+    ...staticLive(),
     estimateRetention: () => ({ snapshots: 0, gb: 0 }),
     confirm: async () => {
       confirmCalls += 1;

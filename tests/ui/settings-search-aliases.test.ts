@@ -15,6 +15,7 @@ import { renderAdvanced } from '../../src/ui/settings/sections/Advanced';
 import { renderDropbox } from '../../src/ui/settings/sections/Dropbox';
 import { DEFAULT_SETTINGS } from '../../src/model/Settings';
 import { RecordingSectionHost, type RecordedField } from '../fixtures/recording-section-host';
+import { staticLive } from '../fixtures/settings-live';
 
 /** PRD F8 synonym table, keyed by row identity (control key, or kind:label for render rows). */
 const F8_TABLE: Record<string, string[]> = {
@@ -41,7 +42,6 @@ function stubContext(email: string | null): SettingsContext {
     updateSettings: async () => {},
     deviceDesignated: true,
     dropboxAccountEmail: email,
-    dropboxUsedBytes: 0,
     device: {
       isDesignated: async () => true,
       takeOwnership: async () => {},
@@ -50,13 +50,12 @@ function stubContext(email: string | null): SettingsContext {
     dropbox: {
       getAccountEmail: async () => email,
       disconnect: async () => {},
-      getUsedBytes: async () => 0,
     },
     oauth: {
       isConnected: async () => email !== null,
       beginAuth: async () => {},
     },
-    getRetentionProfile: () => ({ vault_bytes: 0, avg_edits_per_day: 0 }),
+    ...staticLive(),
     estimateRetention: () => ({ snapshots: 0, gb: 0 }),
     confirm: async () => true,
     manifestCache: { clear: async () => {} },

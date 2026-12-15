@@ -1,6 +1,6 @@
 ---
 title: "Phase 2: Live values service"
-status: pending
+status: completed
 version: "1.0"
 phase: 2
 ---
@@ -34,7 +34,7 @@ phase: 2
 
 Delivers the session state behind the settings rows: when to measure, what to keep, what to discard, and what to log.
 
-- [ ] **T2.1 `SettingsLiveValues` service** `[activity: backend-domain]`
+- [x] **T2.1 `SettingsLiveValues` service** `[activity: backend-domain]`
 
   1. Prime: SDD sketch, state diagram, error handling and log fields `[ref: SDD/Implementation Examples; Usage state transitions]` `[ref: SDD/Error Handling]`
   2. Test (`tests/services/settings-live-values.test.ts`, fake probe + fake clock + fake logger):
@@ -54,6 +54,6 @@ Delivers the session state behind the settings rows: when to measure, what to ke
   4. Validate: Unit tests pass; lint clean; types check.
   5. Success: Every freshness and discard rule of PRD Feature 1 Business Rules 2–5 holds in tests `[ref: PRD/Detailed Feature Specifications; Business Rules]`
 
-- [ ] **T2.2 Phase Validation** `[activity: validate]`
+- [x] **T2.2 Phase Validation** `[activity: validate]`
 
   - Run Phase 2 tests, `npm run lint`, `npx tsc --noEmit -p .`, `npm test`. Verify state transitions against the SDD state diagram and log fields against the SDD list.

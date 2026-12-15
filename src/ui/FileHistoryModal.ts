@@ -22,6 +22,7 @@ import type { SnapshotTier } from '../model/SnapshotIndex';
 import { renderPreview, type PreviewContainerEl } from './PreviewPane';
 import { ConfirmRestoreModal } from './ConfirmRestoreModal';
 import { captureFocus } from './focus';
+import { formatBytes } from '../util/format';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -179,12 +180,6 @@ function buildRenamedFromMarker(entry: VersionEntry): string | null {
   if (!entry.priorPath || !entry.renamedAt) return null;
   const isoDate = entry.renamedAt.slice(0, 10); // YYYY-MM-DD
   return S.FILE_HISTORY_RENAMED_FROM(entry.priorPath, isoDate);
-}
-
-export function formatBytes(bytes: number): string {
-  if (bytes < 1_024) return `${bytes} B`;
-  if (bytes < 1_024 * 1_024) return `${(bytes / 1_024).toFixed(1)} KB`;
-  return `${(bytes / (1_024 * 1_024)).toFixed(1)} MB`;
 }
 
 // ---------------------------------------------------------------------------

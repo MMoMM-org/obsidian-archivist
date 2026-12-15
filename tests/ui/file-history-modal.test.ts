@@ -20,7 +20,6 @@ import {
   renderHistoryContent,
   computeMissingDirs,
   computeMissingDirsForPaths,
-  formatBytes,
   type HistoryHandle,
   type HistoryRenderOpts,
   type HistoryRenderState,
@@ -894,24 +893,6 @@ describe('FileHistoryModal keyboard handling', () => {
     // Press Escape — should fire exactly once (one keydown registration)
     handle.fireKeydown('Escape');
     expect(onClose).toHaveBeenCalledTimes(1);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 16. formatBytes helper
-// ---------------------------------------------------------------------------
-
-describe('formatBytes', () => {
-  it('formats bytes under 1 KB as "N B"', () => {
-    expect(formatBytes(512)).toBe('512 B');
-  });
-
-  it('formats bytes in KB range', () => {
-    expect(formatBytes(1_024)).toBe('1.0 KB');
-  });
-
-  it('formats bytes in MB range', () => {
-    expect(formatBytes(1_048_576)).toBe('1.0 MB');
   });
 });
 

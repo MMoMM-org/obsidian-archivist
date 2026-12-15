@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-15 |
-| **Current Phase** | Ready |
+| **Current Phase** | Implemented |
 | **Decomposition tier** | Incremental |
 | **Model tier** | hard |
 | **Last Updated** | 2026-12-15 |
@@ -41,6 +41,7 @@
 | 2026-12-15 | Spec validation: Critical (2 HIGH, 5 FAIL) → all fixed in the documents | Post-backup re-measure only while the tab is shown; single flight keyed by generation; derived `after_backup` trigger; index loaded after usage, `loadIndex()` null handled; leading `/` in listing paths; PATH_NOT_FOUND → 0 B; `dispose()` on unload; clock clamp + NaN guard; no-FULL fallback; root files and unique-hash vault size in the estimate; PRD: folder change takes effect after restart, warning KPI from `percent_of_cap`, measurable wording. |
 | 2026-12-15 | Spec finalized: Ready (readiness HIGH) | All 29 PRD criteria traced to SDD EARS criteria and plan tasks; 6 ADRs confirmed; validation findings fixed. Open item: T1.0 live probe on `server_modified`. |
 | 2026-12-15 | Model tier: hard | Classifier recommended hard (novel_pattern=true — generation counter; high_risks=1; adr_count=6). Accepted. |
+| 2026-12-15 | Implementation complete | Branch feat/187-settings-live-values, 4 phases / 15 tasks; StorageProbe (stateless listing), historyProfile, estimator rewrite, SettingsLiveValues, settings tab + Retention rows, main.ts lifecycle wiring, E2E test, docs. Suite 2567/2567. PR #206. Re-upload probe: identical content keeps its revision (`server_modified` unchanged). Open: manual test-vault check. |
 
 ## Context
 

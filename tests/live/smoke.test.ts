@@ -100,4 +100,41 @@ describe.skipIf(SKIP)('Live Dropbox smoke test', () => {
     const fileEntries = entries.filter((e) => e.tag === 'file');
     expect(fileEntries).toHaveLength(0);
   }, 60_000); // 60s timeout for live API calls
+
+  // Probe for spec 007 (#187), SDD ADR-1 / Implementation Gotchas: does an
+  // identical re-upload to the same path move `server_modified`? Records the
+  // values in the step log; it asserts only that the file is listed, because
+  // either outcome is valid Dropbox behaviour — the finding goes into the SDD.
+  it('probe: identical re-upload — does server_modified move?', async () => {
+    const path = `${TEST_FOLDER}/reupload-probe.bin`;
+    const content = new TextEncoder().encode(`reupload-probe-${RUN_ID}`);
+    const findEntry = async () => {
+      const entries = await client.listFolder(TEST_FOLDER);
+      return entries.find((e) => e.tag === 'file' && e.path.toLowerCase() === path.toLowerCase());
+    };
+
+    try {
+      await client.uploadBlob(path, content);
+      const first = await findEntry();
+      expect(first).toBeDefined();
+
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+
+      await client.uploadBlob(path, content);
+      const second = await findEntry();
+      expect(second).toBeDefined();
+
+      console.log(
+        '[reupload-probe] ' +
+          JSON.stringify({
+            first: { server_modified: first?.server_modified, rev: first?.rev },
+            second: { server_modified: second?.server_modified, rev: second?.rev },
+            server_modified_moved: first?.server_modified !== second?.server_modified,
+            rev_changed: first?.rev !== second?.rev,
+          }),
+      );
+    } finally {
+      await client.deleteV2(path).catch(() => undefined);
+    }
+  }, 60_000);
 });
