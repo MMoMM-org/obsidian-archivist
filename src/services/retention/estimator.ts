@@ -42,7 +42,7 @@ export function estimateRetention(
 
   // Assume ~one incremental per 30 min of edit activity. Cap by the profile
   // edit-rate so a quiet vault doesn't over-project.
-  const editEventsPerHour = Math.min(2, Math.max(0, profile.avg_edits_per_day / 24));
+  const editEventsPerHour = Math.min(2, Math.max(0, profile.snapshots_per_day / 24));
 
   const recentSnaps = Math.round(recentHours * editEventsPerHour);
   const neverPruneSnaps = Math.round(neverPruneDays * 24 * editEventsPerHour);

@@ -48,7 +48,7 @@ function makeCtx(opts: StubOpts = {}): {
       isConnected: async () => false,
       beginAuth: async () => {},
     },
-    getRetentionProfile: () => ({ vault_bytes: 1024 * 1024, avg_edits_per_day: 10 }),
+    getRetentionProfile: () => ({ vault_bytes: 1024 * 1024, snapshots_per_day: 10, churn_bytes_per_day: 0, full_manifest_bytes: 0, inc_manifest_bytes: 0, fixed_bytes: 0, history_days: 0 }),
     estimateRetention: () => {
       estimateCalls += 1;
       return opts.estimateResult ?? { snapshots: 123, gb: 4.56 };

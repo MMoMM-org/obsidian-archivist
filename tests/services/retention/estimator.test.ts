@@ -8,7 +8,12 @@ import type { RetentionProfile } from '../../../src/ui/settings/context';
 function profile(overrides: Partial<RetentionProfile> = {}): RetentionProfile {
   return {
     vault_bytes: 50 * 1024 * 1024, // 50 MB
-    avg_edits_per_day: 20,
+    snapshots_per_day: 20,
+    churn_bytes_per_day: 0,
+    full_manifest_bytes: 0,
+    inc_manifest_bytes: 0,
+    fixed_bytes: 0,
+    history_days: 7,
     ...overrides,
   };
 }
@@ -40,7 +45,7 @@ describe('estimateRetention — pure projection', () => {
   });
 
   it('handles zero edit-rate without NaN', () => {
-    const est = estimateRetention(profile({ avg_edits_per_day: 0 }), DEFAULT_SETTINGS);
+    const est = estimateRetention(profile({ snapshots_per_day: 0 }), DEFAULT_SETTINGS);
     expect(Number.isFinite(est.snapshots)).toBe(true);
     expect(Number.isFinite(est.gb)).toBe(true);
     expect(est.snapshots).toBeGreaterThanOrEqual(0);

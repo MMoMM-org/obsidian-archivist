@@ -29,11 +29,22 @@ export interface ManifestCacheSurface {
   clear(): Promise<void>;
 }
 
+/** Measured backup history the retention estimate runs on (spec 007; built by historyProfile). */
 export interface RetentionProfile {
-  /** Approximate vault size in bytes (from index statistics). */
+  /** Vault content size in bytes, summed over unique hashes in the local index. */
   vault_bytes: number;
-  /** Average edits per day over the last 7 days (for snapshot-count projection). */
-  avg_edits_per_day: number;
+  /** Snapshots created per day in the history window (measured backups, not edits). */
+  snapshots_per_day: number;
+  /** New content uploaded per day in the history window. */
+  churn_bytes_per_day: number;
+  /** Mean size of FULL manifests on Dropbox (fallback: file_count × 160 B). */
+  full_manifest_bytes: number;
+  /** Mean size of INC manifests on Dropbox (fallback: 4 KiB). */
+  inc_manifest_bytes: number;
+  /** Bytes of files outside snapshots/ and content/ (index, HEAD, meta). */
+  fixed_bytes: number;
+  /** Length of the history window actually used, 1..7 days. */
+  history_days: number;
 }
 
 export interface RetentionEstimate {

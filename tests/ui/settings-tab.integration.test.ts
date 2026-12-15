@@ -178,7 +178,7 @@ async function bootFromFixture(opts: IntegrationOptions = {}): Promise<Integrati
       getUsedBytes: async () => opts.usedBytes ?? 0,
     },
     oauth: { isConnected: async () => email !== null, beginAuth: async () => {} },
-    getRetentionProfile: () => ({ vault_bytes: 2 * GB, avg_edits_per_day: 40 }),
+    getRetentionProfile: () => ({ vault_bytes: 2 * GB, snapshots_per_day: 40, churn_bytes_per_day: 0, full_manifest_bytes: 0, inc_manifest_bytes: 0, fixed_bytes: 0, history_days: 0 }),
     estimateRetention: () => ({ snapshots: 123, gb: 4.5 }),
     confirm: async () => true,
     manifestCache: { clear: async () => {} },

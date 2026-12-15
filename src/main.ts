@@ -1444,7 +1444,16 @@ export default class ArchivistPlugin extends Plugin {
           activeWindow.open(result.url, '_blank');
         },
       },
-      getRetentionProfile: () => ({ vault_bytes: 0, avg_edits_per_day: 0 }),
+      // Stub until spec 007 Phase 4 wires historyProfile through SettingsLiveValues.
+      getRetentionProfile: () => ({
+        vault_bytes: 0,
+        snapshots_per_day: 0,
+        churn_bytes_per_day: 0,
+        full_manifest_bytes: 0,
+        inc_manifest_bytes: 0,
+        fixed_bytes: 0,
+        history_days: 0,
+      }),
       estimateRetention: () => ({ snapshots: 0, gb: 0 }),
       manifestCache: {
         clear: () => clearCacheWithNotice(manifestCache, notify),
