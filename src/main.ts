@@ -601,12 +601,10 @@ export default class ArchivistPlugin extends Plugin {
     });
     this.maintenanceScheduler = maintenanceScheduler;
 
-    // StorageProbe — constructed but only used by settings tab for now.
+    // StorageProbe — constructed but unused until SettingsLiveValues is wired (spec 007 phase 4).
     const storageProbe = new StorageProbe({
-      dropbox: dropboxProxy as unknown as DropboxClient,
-      pluginStore,
+      dropbox: dropboxProxy,
       vaultPrefix,
-      logger: this.logger,
     });
     void storageProbe; // referenced to prevent unused-variable lint
 
