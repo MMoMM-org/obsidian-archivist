@@ -1,3 +1,9 @@
+## [0.18.2](https://github.com/MMoMM-org/obsidian-archivist/compare/0.18.1...0.18.2) (2026-12-16)
+
+### Bug Fixes
+
+* **restore:** stop listing existing folders as to be created ([#215](https://github.com/MMoMM-org/obsidian-archivist/issues/215)) ([89d0425](https://github.com/MMoMM-org/obsidian-archivist/commit/89d0425609b011f44fd0dc6238bb560117b8ec1f)), closes [#22](https://github.com/MMoMM-org/obsidian-archivist/issues/22) [#214](https://github.com/MMoMM-org/obsidian-archivist/issues/214)
+
 ## [0.18.1](https://github.com/MMoMM-org/obsidian-archivist/compare/0.18.0...0.18.1) (2026-12-15)
 
 ### Bug Fixes
