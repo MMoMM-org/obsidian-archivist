@@ -100,6 +100,9 @@ export class Vault {
   /** Tracked TFile instances for getFiles(). */
   private _files: TFile[] = [];
 
+  /** Folders registered without a file in them (see _addFolder). */
+  private _folders: Set<string> = new Set();
+
   /** In-memory binary store for readBinary/writeBinary. */
   private _binaryStore: Map<string, Uint8Array> = new Map();
 
@@ -175,6 +178,11 @@ export class Vault {
     return file;
   }
 
+  /** Register a folder, e.g. an empty one; folders holding files exist implicitly. */
+  _addFolder(path: string): void {
+    this._folders.add(path);
+  }
+
   /** Seed raw bytes for readBinary. */
   _setFileBytes(path: string, bytes: Uint8Array): void {
     this._binaryStore.set(path, bytes);
@@ -194,6 +202,20 @@ export class Vault {
 
   getFiles(): TFile[] {
     return [...this._files];
+  }
+
+  /**
+   * Mirror of Obsidian's Vault.getAllLoadedFiles: every file and folder,
+   * including the root folder ("/"). Folders are the registered ones plus
+   * every ancestor of a registered file.
+   */
+  getAllLoadedFiles(): TAbstractFile[] {
+    const folders = new Set<string>(['/', ...this._folders]);
+    for (const file of this._files) {
+      const parts = file.path.split('/');
+      for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join('/'));
+    }
+    return [...[...folders].map((path) => new TFolder(path)), ...this._files];
   }
 
   /**

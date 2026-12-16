@@ -51,6 +51,11 @@ export class VaultAdapter {
     }));
   }
 
+  /** Every file and folder path in the vault (folders included, unlike getFiles; #214). */
+  getAllPaths(): string[] {
+    return this.plugin.app.vault.getAllLoadedFiles().map((f) => f.path);
+  }
+
   async readBytes(path: string): Promise<Uint8Array> {
     const buf = await this.plugin.app.vault.adapter.readBinary(path);
     return new Uint8Array(buf);

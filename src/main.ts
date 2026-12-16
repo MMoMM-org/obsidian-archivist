@@ -285,15 +285,16 @@ export default class ArchivistPlugin extends Plugin {
     await eventQueue.init();
 
     // M7: O(1) vault-presence lookup for the Backup Browser / File-History
-    // / file-menu callbacks. The Set is built lazily on first call and
-    // invalidated whenever the vault gains, loses, or renames a file —
-    // those are the only mutations that change the path set. `modify`
-    // events are not invalidating.
+    // / file-menu callbacks. It holds folders too: the restore dialogs ask
+    // it about every ancestor folder (#214). The Set is built lazily on
+    // first call and invalidated whenever the vault gains, loses, or
+    // renames a file or folder — those are the only mutations that change
+    // the path set. `modify` events are not invalidating.
     let vaultPathSet: Set<string> | null = null;
     const invalidateVaultPaths = (): void => { vaultPathSet = null; };
     const vaultHasPath = (path: string): boolean => {
       if (vaultPathSet === null) {
-        vaultPathSet = new Set(vaultAdapter.getFiles().map((f) => f.path));
+        vaultPathSet = new Set(vaultAdapter.getAllPaths());
       }
       return vaultPathSet.has(path);
     };
