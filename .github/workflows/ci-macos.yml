@@ -3,9 +3,12 @@ name: CI (macOS)
 # The restore CLI (scripts/restore.mjs) is a standalone Node script that
 # writes real files on the user's machine, so spec 001 phase 8 asks for
 # identical behaviour on Ubuntu and macOS. Everything else runs against
-# fakes, so the macOS job stays off the regular PR path: GitHub's macOS
-# runners queue long enough to block merges (#172). Not a required check —
-# a path-filtered workflow that is skipped would block PRs forever.
+# fakes, so macOS runs only when the CLI, its tests or their fixture change —
+# on pull requests (GitHub's macOS runners queue long enough to block merges,
+# #172) and on main alike (a runner is often never assigned, and a run without
+# a relevant change tests nothing new). The CLI uses only Node built-ins, so
+# no schedule. Not a required check — a path-filtered workflow that is skipped
+# would block PRs forever.
 #
 # A macos-latest runner is sometimes never assigned: GitHub cancels the job
 # after ~15 min with 0 steps run, and the run showed as failed although
@@ -22,6 +25,13 @@ name: CI (macOS)
 on:
   push:
     branches: [main]
+    paths:
+      - 'scripts/restore.mjs'
+      - 'tests/services/restore-cli.test.ts'
+      - 'tests/integration/cli-parity.test.ts'
+      - 'tests/lifecycle/phase-8-integration.test.ts'
+      - 'tests/fixtures/merge-spec.json'
+      - '.github/workflows/ci-macos.yml'
   pull_request:
     branches: [main]
     paths:
@@ -29,6 +39,7 @@ on:
       - 'tests/services/restore-cli.test.ts'
       - 'tests/integration/cli-parity.test.ts'
       - 'tests/lifecycle/phase-8-integration.test.ts'
+      - 'tests/fixtures/merge-spec.json'
       - '.github/workflows/ci-macos.yml'
   workflow_dispatch:
 
