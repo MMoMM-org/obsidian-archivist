@@ -6,6 +6,18 @@ name: CI (macOS)
 # fakes, so the macOS job stays off the regular PR path: GitHub's macOS
 # runners queue long enough to block merges (#172). Not a required check —
 # a path-filtered workflow that is skipped would block PRs forever.
+#
+# A macos-latest runner is sometimes never assigned: GitHub cancels the job
+# after ~15 min with 0 steps run, and the run showed as failed although
+# nothing was tested (2026-12-15, run 49610115899). Pattern from
+# the-custom-startup tests-macos.yml (#288, #307), cut down: the test job
+# may fail without failing the run, and a report job turns its outcome into
+# ONE check run named "macOS" on the tested commit:
+#
+#   tests ran, green           -> success
+#   tests ran, a test failed   -> failure  (and the run fails)
+#   cancelled with 0 steps     -> neutral  ("No macOS runner assigned")
+#   cancelled after starting   -> neutral  (superseded or stopped)
 
 on:
   push:
@@ -25,9 +37,13 @@ permissions:
 
 jobs:
   test-macos:
+    # The report job finds this job by this exact name.
     name: Test (macOS)
     runs-on: macos-latest
     timeout-minutes: 20
+    # A job that never gets a runner must not fail the run; the report job
+    # fails it instead when tests actually failed.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -36,3 +52,64 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - run: npm test
+
+  report:
+    name: Report (macOS)
+    needs: test-macos
+    # always(): the report matters most when the macOS job failed or never
+    # ran. Pull requests from forks get a read-only token and cannot write a
+    # check run, so they are left to the job's own status.
+    if: >-
+      always()
+      && (github.event_name != 'pull_request'
+          || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      checks: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Write the macOS check
+        run: |
+          # "<conclusion>|<step count>" of the macOS job in this run attempt.
+          state=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" \
+            -q '.jobs[] | select(.name == "Test (macOS)") | "\(.conclusion)|\(.steps | length)"' \
+            2>/dev/null) || state=""
+          conclusion="${state%%|*}"
+          steps="${state#*|}"
+          echo "macOS job: conclusion=${conclusion:-unknown} steps=${steps:-?}"
+
+          case "$conclusion" in
+            success)
+              result=success
+              title="macOS tests passed" ;;
+            failure)
+              result=failure
+              title="macOS tests failed" ;;
+            cancelled)
+              result=neutral
+              if [ "$steps" = "0" ]; then
+                title="No macOS runner assigned"
+              else
+                title="macOS run cancelled"
+              fi ;;
+            *)
+              result=neutral
+              title="macOS result unknown (${conclusion:-no job found})" ;;
+          esac
+
+          summary="macOS job conclusion: ${conclusion:-unknown}, steps run: ${steps:-?}. Neutral means nothing was tested on macOS; re-run the workflow to try again."
+          gh api -X POST "repos/$REPO/check-runs" \
+            -f name=macOS -f head_sha="$SHA" -f status=completed \
+            -f conclusion="$result" -f details_url="$RUN_URL" \
+            -f "output[title]=$title" -f "output[summary]=$summary" \
+            -q .conclusion
+
+          echo "::notice title=$title::$summary"
+          # A real test failure still fails the run (and its notification).
+          if [ "$result" = "failure" ]; then exit 1; fi
