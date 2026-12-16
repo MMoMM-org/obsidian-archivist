@@ -44,6 +44,19 @@ describe('ci.yml workflow', () => {
 	});
 });
 
+/** The lines nested under `on.<event>` (indented deeper than the event key). */
+function triggerBlock(workflow: string, event: string): string {
+	const lines = workflow.split('\n');
+	const start = lines.findIndex((line) => line === `  ${event}:`);
+	if (start === -1) return '';
+	const block: string[] = [];
+	for (const line of lines.slice(start + 1)) {
+		if (line.trim() !== '' && !line.startsWith('    ')) break;
+		block.push(line);
+	}
+	return block.join('\n');
+}
+
 describe('ci-macos.yml workflow (#172)', () => {
 	it('runs the test suite on macos-latest', () => {
 		expect(MACOS_WORKFLOW).toMatch(/runs-on:\s*macos-latest/);
@@ -55,14 +68,19 @@ describe('ci-macos.yml workflow (#172)', () => {
 		expect(MACOS_WORKFLOW).toMatch(/workflow_dispatch:/);
 	});
 
-	it('filters pull requests to the restore CLI and its tests', () => {
+	// macOS runners are often never assigned; a run is only worth it when
+	// code that must work on macOS changed, on main as on pull requests.
+	it.each(['push', 'pull_request'])('filters %s to the restore CLI, its tests and fixture', (event) => {
+		const paths = triggerBlock(MACOS_WORKFLOW, event);
 		for (const path of [
 			'scripts/restore.mjs',
 			'tests/services/restore-cli.test.ts',
 			'tests/integration/cli-parity.test.ts',
 			'tests/lifecycle/phase-8-integration.test.ts',
+			'tests/fixtures/merge-spec.json',
+			'.github/workflows/ci-macos.yml',
 		]) {
-			expect(MACOS_WORKFLOW).toContain(`'${path}'`);
+			expect(paths, `${event} paths`).toContain(`'${path}'`);
 		}
 	});
 });
