@@ -2,6 +2,7 @@
 //
 // Goals:
 //   - getFiles() returns {path, mtime, size}[] from vault.getFiles()
+//   - getAllPaths() lists files AND folders (#214: restore dialogs ask it about folders)
 //   - readBytes(path) returns Uint8Array of file contents
 //   - writeAtomic() writes to <path>.archivist-tmp then renames; no temp on success
 //   - writeAtomic() failure path: rename throws → original untouched (temp may exist)
@@ -13,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { App, Plugin, TFile, TFolder } from '../fixtures/obsidian-mock';
 import { VaultAdapter } from '../../src/infra/VaultAdapter';
+import { computeMissingDirs } from '../../src/ui/FileHistoryModal';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -61,6 +63,35 @@ describe('VaultAdapter.getFiles()', () => {
     const paths = files.map((f) => f.path);
     expect(paths).toContain('a.md');
     expect(paths).toContain('b/c.md');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// getAllPaths() — #214
+// ---------------------------------------------------------------------------
+
+describe('VaultAdapter.getAllPaths()', () => {
+  it('lists folders as well as files', () => {
+    const { app, adapter } = makeSetup();
+    app.vault._addFile('X/998 Temp/EventSourcing.md', { mtime: 1, size: 1 });
+    app.vault._addFolder('Empty');
+
+    const paths = adapter.getAllPaths();
+
+    expect(paths).toContain('X/998 Temp/EventSourcing.md');
+    expect(paths).toContain('X');
+    expect(paths).toContain('X/998 Temp');
+    expect(paths).toContain('Empty');
+  });
+
+  it('lets the restore dialog tell existing folders from missing ones', () => {
+    const { app, adapter } = makeSetup();
+    app.vault._addFile('X/998 Temp/Other.md', { mtime: 1, size: 1 });
+    const paths = new Set(adapter.getAllPaths());
+    const vaultHasPath = (p: string): boolean => paths.has(p);
+
+    expect(computeMissingDirs('X/998 Temp/EventSourcing.md', vaultHasPath)).toEqual([]);
+    expect(computeMissingDirs('X/Gone/Deep/Note.md', vaultHasPath)).toEqual(['X/Gone', 'X/Gone/Deep']);
   });
 });
 
